@@ -41,3 +41,4 @@ search_engine_parser
 pytz
 countryinfo
 html2text
+emoji-country-flag
