@@ -132,16 +132,44 @@ HIDDEN_HELP = [
     "wiki",
 ]
 
-for module_name in ALL_MODULES:
-    imported_module = importlib.import_module("FallenRobot.modules." + module_name)
-    if not hasattr(imported_module, "__mod_name__"):
-        imported_module.__mod_name__ = imported_module.__name__
+if not IMPORTED:
+    for module_name in ALL_MODULES:
+        imported_module = importlib.import_module("FallenRobot.modules." + module_name)
+        if not hasattr(imported_module, "__mod_name__"):
+            imported_module.__mod_name__ = imported_module.__name__
 
-    if imported_module.__mod_name__.lower() not in IMPORTED:
-        IMPORTED[imported_module.__mod_name__.lower()] = imported_module
-    else:
-        raise Exception("Không thể có hai module trùng tên! Vui lòng đổi tên một module.")
+        if imported_module.__mod_name__.lower() not in IMPORTED:
+            IMPORTED[imported_module.__mod_name__.lower()] = imported_module
+        else:
+            raise Exception("Không thể có hai module trùng tên! Vui lòng đổi tên một module.")
 
+        if (
+            hasattr(imported_module, "__help__")
+            and imported_module.__help__
+            and module_name.lower() not in HIDDEN_HELP
+        ):
+            HELPABLE[imported_module.__mod_name__.lower()] = imported_module
+
+        if hasattr(imported_module, "__migrate__"):
+            MIGRATEABLE.append(imported_module)
+
+        if hasattr(imported_module, "__stats__"):
+            STATS.append(imported_module)
+
+        if hasattr(imported_module, "__user_info__"):
+            USER_INFO.append(imported_module)
+
+        if hasattr(imported_module, "__import_data__"):
+            DATA_IMPORT.append(imported_module)
+
+        if hasattr(imported_module, "__export_data__"):
+            DATA_EXPORT.append(imported_module)
+
+        if hasattr(imported_module, "__chat_settings__"):
+            CHAT_SETTINGS[imported_module.__mod_name__.lower()] = imported_module
+
+        if hasattr(imported_module, "__user_settings__"):
+            USER_SETTINGS[imported_module.__mod_name__.lower()] = imported_module
     if (
         hasattr(imported_module, "__help__")
         and imported_module.__help__
