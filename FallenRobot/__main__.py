@@ -80,7 +80,7 @@ buttons = [
 ]
 
 HELP_STRINGS = f"""
-*» Các tính năng nổi bật của {BOT_NAME}*
+*» Các tính năng của {BOT_NAME}*
 
 ➲ /start : Khởi động bot.
 ➲ /help  : Xem danh sách các lệnh hiện có.
@@ -96,6 +96,58 @@ DATA_IMPORT = []
 DATA_EXPORT = []
 CHAT_SETTINGS = {}
 USER_SETTINGS = {}
+
+# Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh (lệnh vẫn chạy bình thường)
+HIDDEN_HELP = [
+    "afk",
+    "blacklist_stickers",
+    "cleaner",
+    "currency_converter",
+    "connection",
+    "couples",
+    "backups",
+    "dev",
+    "disasters",
+    "fonts",
+    "fun",
+    "get_common_chats",
+    "gettime",
+    "json",
+    "log_channel",
+    "misc",
+    "modules",
+    "nightmode",
+    "ping",
+    "reactions",
+    "remote_cmds",
+    "reporting",
+    "sed",
+    "shell",
+    "source",
+    "speed_test",
+    "stickers",
+    "translator",
+    "ud",
+    "users",
+    "wiki",
+]
+
+for module_name in ALL_MODULES:
+    imported_module = importlib.import_module("FallenRobot.modules." + module_name)
+    if not hasattr(imported_module, "__mod_name__"):
+        imported_module.__mod_name__ = imported_module.__name__
+
+    if imported_module.__mod_name__.lower() not in IMPORTED:
+        IMPORTED[imported_module.__mod_name__.lower()] = imported_module
+    else:
+        raise Exception("Không thể có hai module trùng tên! Vui lòng đổi tên một module.")
+
+    if (
+        hasattr(imported_module, "__help__")
+        and imported_module.__help__
+        and module_name.lower() not in HIDDEN_HELP
+    ):
+        HELPABLE[imported_module.__mod_name__.lower()] = imported_module
 
 for module_name in ALL_MODULES:
     imported_module = importlib.import_module("FallenRobot.modules." + module_name)
