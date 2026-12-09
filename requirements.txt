@@ -36,3 +36,8 @@ zalgo-text
 SibylSystem
 pyrogram==2.0.106
 tgcrypto
+telegraph
+search_engine_parser
+pytz
+countryinfo
+html2text
