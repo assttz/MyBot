@@ -34,3 +34,5 @@ ujson
 wikipedia
 zalgo-text
 SibylSystem
+pyrogram==2.0.106
+tgcrypto
