@@ -14,7 +14,6 @@ from FallenRobot.modules.helper_funcs.alternate import send_message, typing_acti
 from FallenRobot.modules.helper_funcs.chat_status import user_admin, user_not_admin
 from FallenRobot.modules.helper_funcs.extraction import extract_text
 from FallenRobot.modules.helper_funcs.misc import split_message
-from FallenRobot.modules.helper_funcs.string_handling import extract_time
 from FallenRobot.modules.log_channel import loggable
 from FallenRobot.modules.sql.approve_sql import is_approved
 from FallenRobot.modules.warns import warn
@@ -39,7 +38,8 @@ def blacklist(update, context):
         chat_id = update.effective_chat.id
         chat_name = chat.title
 
-    filter_list = "Current blacklisted words in <b>{}</b>:\n".format(chat_name)
+    header = "Danh sách từ cấm hiện tại trong <b>{}</b>:\n".format(html.escape(chat_name))
+    filter_list = header
 
     all_blacklisted = sql.get_chat_blacklist(chat_id)
 
@@ -50,20 +50,16 @@ def blacklist(update, context):
         for trigger in all_blacklisted:
             filter_list += " - <code>{}</code>\n".format(html.escape(trigger))
 
-    # for trigger in all_blacklisted:
-    #     filter_list += " - <code>{}</code>\n".format(html.escape(trigger))
+    if filter_list == header:
+        send_message(
+            update.effective_message,
+            "Chưa có từ cấm nào trong <b>{}</b>!".format(html.escape(chat_name)),
+            parse_mode=ParseMode.HTML,
+        )
+        return
 
     split_text = split_message(filter_list)
     for text in split_text:
-        if filter_list == "Current blacklisted words in <b>{}</b>:\n".format(
-            html.escape(chat_name)
-        ):
-            send_message(
-                update.effective_message,
-                "No blacklisted words in <b>{}</b>!".format(html.escape(chat_name)),
-                parse_mode=ParseMode.HTML,
-            )
-            return
         send_message(update.effective_message, text, parse_mode=ParseMode.HTML)
 
 
@@ -97,7 +93,7 @@ def add_blacklist(update, context):
         if len(to_blacklist) == 1:
             send_message(
                 update.effective_message,
-                "Added blacklist <code>{}</code> in chat: <b>{}</b>!".format(
+                "Đã thêm từ cấm <code>{}</code> vào nhóm <b>{}</b>!".format(
                     html.escape(to_blacklist[0]), html.escape(chat_name)
                 ),
                 parse_mode=ParseMode.HTML,
@@ -106,7 +102,7 @@ def add_blacklist(update, context):
         else:
             send_message(
                 update.effective_message,
-                "Added blacklist trigger: <code>{}</code> in <b>{}</b>!".format(
+                "Đã thêm <code>{}</code> từ cấm vào nhóm <b>{}</b>!".format(
                     len(to_blacklist), html.escape(chat_name)
                 ),
                 parse_mode=ParseMode.HTML,
@@ -115,7 +111,7 @@ def add_blacklist(update, context):
     else:
         send_message(
             update.effective_message,
-            "Tell me which words you would like to add in blacklist.",
+            "Vui lòng nhập từ hoặc cụm từ bạn muốn thêm vào danh sách cấm.",
         )
 
 
@@ -153,20 +149,20 @@ def unblacklist(update, context):
             if successful:
                 send_message(
                     update.effective_message,
-                    "Removed <code>{}</code> from blacklist in <b>{}</b>!".format(
+                    "Đã xóa <code>{}</code> khỏi danh sách cấm trong <b>{}</b>!".format(
                         html.escape(to_unblacklist[0]), html.escape(chat_name)
                     ),
                     parse_mode=ParseMode.HTML,
                 )
             else:
                 send_message(
-                    update.effective_message, "This is not a blacklist trigger!"
+                    update.effective_message, "Từ này không nằm trong danh sách cấm!"
                 )
 
         elif successful == len(to_unblacklist):
             send_message(
                 update.effective_message,
-                "Removed <code>{}</code> from blacklist in <b>{}</b>!".format(
+                "Đã xóa <code>{}</code> từ khỏi danh sách cấm trong <b>{}</b>!".format(
                     successful, html.escape(chat_name)
                 ),
                 parse_mode=ParseMode.HTML,
@@ -175,15 +171,14 @@ def unblacklist(update, context):
         elif not successful:
             send_message(
                 update.effective_message,
-                "None of these triggers exist so it can't be removed.",
+                "Không có từ nào trong số này tồn tại trong danh sách cấm nên không thể xóa.",
                 parse_mode=ParseMode.HTML,
             )
 
         else:
             send_message(
                 update.effective_message,
-                "Removed <code>{}</code> from blacklist. {} did not exist, "
-                "so were not removed.".format(
+                "Đã xóa <code>{}</code> từ khỏi danh sách cấm. Có {} từ không tồn tại nên được bỏ qua.".format(
                     successful, len(to_unblacklist) - successful
                 ),
                 parse_mode=ParseMode.HTML,
@@ -191,7 +186,7 @@ def unblacklist(update, context):
     else:
         send_message(
             update.effective_message,
-            "Tell me which words you would like to remove from blacklist!",
+            "Vui lòng nhập từ hoặc cụm từ bạn muốn xóa khỏi danh sách cấm!",
         )
 
 
@@ -201,7 +196,6 @@ def unblacklist(update, context):
 def blacklist_mode(update, context):
     chat = update.effective_chat
     user = update.effective_user
-    msg = update.effective_message
     args = context.args
 
     conn = connected(context.bot, update, chat, user.id, need_admin=True)
@@ -213,7 +207,7 @@ def blacklist_mode(update, context):
         if update.effective_message.chat.type == "private":
             send_message(
                 update.effective_message,
-                "This command can be only used in group not in PM",
+                "Lệnh này chỉ có thể sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat = update.effective_chat
@@ -222,99 +216,62 @@ def blacklist_mode(update, context):
 
     if args:
         if args[0].lower() in ["off", "nothing", "no"]:
-            settypeblacklist = "do nothing"
+            settypeblacklist = "không làm gì"
             sql.set_blacklist_strength(chat_id, 0, "0")
         elif args[0].lower() in ["del", "delete"]:
-            settypeblacklist = "delete blacklisted message"
+            settypeblacklist = "xóa tin nhắn chứa từ cấm"
             sql.set_blacklist_strength(chat_id, 1, "0")
         elif args[0].lower() == "warn":
-            settypeblacklist = "warn the sender"
+            settypeblacklist = "cảnh cáo người gửi"
             sql.set_blacklist_strength(chat_id, 2, "0")
         elif args[0].lower() == "mute":
-            settypeblacklist = "mute the sender"
+            settypeblacklist = "cấm chat người gửi"
             sql.set_blacklist_strength(chat_id, 3, "0")
-        elif args[0].lower() == "kick":
-            settypeblacklist = "kick the sender"
-            sql.set_blacklist_strength(chat_id, 4, "0")
         elif args[0].lower() == "ban":
-            settypeblacklist = "ban the sender"
+            settypeblacklist = "cấm người gửi khỏi nhóm"
             sql.set_blacklist_strength(chat_id, 5, "0")
-        elif args[0].lower() == "tban":
-            if len(args) == 1:
-                teks = """It looks like you tried to set time value for blacklist but you didn't specified time; Try, `/blacklistmode tban <timevalue>`.
-				
-Examples of time value: 4m = 4 minutes, 3h = 3 hours, 6d = 6 days, 5w = 5 weeks."""
-                send_message(update.effective_message, teks, parse_mode="markdown")
-                return ""
-            restime = extract_time(msg, args[1])
-            if not restime:
-                teks = """Invalid time value!
-Example of time value: 4m = 4 minutes, 3h = 3 hours, 6d = 6 days, 5w = 5 weeks."""
-                send_message(update.effective_message, teks, parse_mode="markdown")
-                return ""
-            settypeblacklist = "temporarily ban for {}".format(args[1])
-            sql.set_blacklist_strength(chat_id, 6, str(args[1]))
-        elif args[0].lower() == "tmute":
-            if len(args) == 1:
-                teks = """It looks like you tried to set time value for blacklist but you didn't specified  time; try, `/blacklistmode tmute <timevalue>`.
-
-Examples of time value: 4m = 4 minutes, 3h = 3 hours, 6d = 6 days, 5w = 5 weeks."""
-                send_message(update.effective_message, teks, parse_mode="markdown")
-                return ""
-            restime = extract_time(msg, args[1])
-            if not restime:
-                teks = """Invalid time value!
-Examples of time value: 4m = 4 minutes, 3h = 3 hours, 6d = 6 days, 5w = 5 weeks."""
-                send_message(update.effective_message, teks, parse_mode="markdown")
-                return ""
-            settypeblacklist = "temporarily mute for {}".format(args[1])
-            sql.set_blacklist_strength(chat_id, 7, str(args[1]))
         else:
             send_message(
                 update.effective_message,
-                "I only understand: off/del/warn/ban/kick/mute/tban/tmute!",
+                "Chỉ hỗ trợ các chế độ: off / del / warn / mute / ban!",
             )
             return ""
         if conn:
-            text = "Changed blacklist mode: `{}` in *{}*!".format(
+            text = "Đã đổi chế độ xử lý từ cấm thành: `{}` trong *{}*!".format(
                 settypeblacklist, chat_name
             )
         else:
-            text = "Changed blacklist mode: `{}`!".format(settypeblacklist)
+            text = "Đã đổi chế độ xử lý từ cấm thành: `{}`!".format(settypeblacklist)
         send_message(update.effective_message, text, parse_mode="markdown")
         return (
             "<b>{}:</b>\n"
-            "<b>Admin:</b> {}\n"
-            "Changed the blacklist mode. will {}.".format(
+            "<b>Quản trị viên:</b> {}\n"
+            "Đã thay đổi chế độ xử lý từ cấm thành: {}.".format(
                 html.escape(chat.title),
                 mention_html(user.id, html.escape(user.first_name)),
                 settypeblacklist,
             )
         )
     else:
-        getmode, getvalue = sql.get_blacklist_setting(chat.id)
+        getmode, _ = sql.get_blacklist_setting(chat.id)
         if getmode == 0:
-            settypeblacklist = "do nothing"
+            settypeblacklist = "không làm gì (off)"
         elif getmode == 1:
-            settypeblacklist = "delete"
+            settypeblacklist = "xóa tin nhắn (del)"
         elif getmode == 2:
-            settypeblacklist = "warn"
+            settypeblacklist = "cảnh cáo (warn)"
         elif getmode == 3:
-            settypeblacklist = "mute"
-        elif getmode == 4:
-            settypeblacklist = "kick"
+            settypeblacklist = "cấm chat (mute)"
         elif getmode == 5:
-            settypeblacklist = "ban"
-        elif getmode == 6:
-            settypeblacklist = "temporarily ban for {}".format(getvalue)
-        elif getmode == 7:
-            settypeblacklist = "temporarily mute for {}".format(getvalue)
+            settypeblacklist = "cấm khỏi nhóm (ban)"
+        else:
+            settypeblacklist = "xóa tin nhắn (del)"
         if conn:
-            text = "Current blacklistmode: *{}* in *{}*.".format(
-                settypeblacklist, chat_name
+            text = "Chế độ xử lý từ cấm hiện tại trong *{}*: *{}*.".format(
+                chat_name, settypeblacklist
             )
         else:
-            text = "Current blacklistmode: *{}*.".format(settypeblacklist)
+            text = "Chế độ xử lý từ cấm hiện tại: *{}*.".format(settypeblacklist)
         send_message(update.effective_message, text, parse_mode=ParseMode.MARKDOWN)
     return ""
 
@@ -337,7 +294,7 @@ def del_blacklist(update, context):
         return
     if is_approved(chat.id, user.id):
         return
-    getmode, value = sql.get_blacklist_setting(chat.id)
+    getmode, _ = sql.get_blacklist_setting(chat.id)
 
     chat_filters = sql.get_chat_blacklist(chat.id)
     for trigger in chat_filters:
@@ -359,7 +316,7 @@ def del_blacklist(update, context):
                     warn(
                         update.effective_user,
                         chat,
-                        ("Using blacklisted trigger: {}".format(trigger)),
+                        ("Sử dụng từ ngữ bị cấm: {}".format(trigger)),
                         message,
                         update.effective_user,
                     )
@@ -373,47 +330,15 @@ def del_blacklist(update, context):
                     )
                     bot.sendMessage(
                         chat.id,
-                        f"Muted {user.first_name} for using Blacklisted word: {trigger}!",
+                        f"Đã cấm chat {user.first_name} vì sử dụng từ cấm: {trigger}!",
                     )
-                    return
-                elif getmode == 4:
-                    message.delete()
-                    res = chat.unban_member(update.effective_user.id)
-                    if res:
-                        bot.sendMessage(
-                            chat.id,
-                            f"Kicked {user.first_name} for using Blacklisted word: {trigger}!",
-                        )
                     return
                 elif getmode == 5:
                     message.delete()
                     chat.ban_member(user.id)
                     bot.sendMessage(
                         chat.id,
-                        f"Banned {user.first_name} for using Blacklisted word: {trigger}",
-                    )
-                    return
-                elif getmode == 6:
-                    message.delete()
-                    bantime = extract_time(message, value)
-                    chat.ban_member(user.id, until_date=bantime)
-                    bot.sendMessage(
-                        chat.id,
-                        f"Banned {user.first_name} until '{value}' for using Blacklisted word: {trigger}!",
-                    )
-                    return
-                elif getmode == 7:
-                    message.delete()
-                    mutetime = extract_time(message, value)
-                    bot.restrict_chat_member(
-                        chat.id,
-                        user.id,
-                        until_date=mutetime,
-                        permissions=ChatPermissions(can_send_messages=False),
-                    )
-                    bot.sendMessage(
-                        chat.id,
-                        f"Muted {user.first_name} until '{value}' for using Blacklisted word: {trigger}!",
+                        f"Đã cấm {user.first_name} khỏi nhóm vì sử dụng từ cấm: {trigger}!",
                     )
                     return
             except BadRequest as excp:
@@ -435,29 +360,28 @@ def __migrate__(old_chat_id, new_chat_id):
 
 def __chat_settings__(chat_id, user_id):
     blacklisted = sql.num_blacklist_chat_filters(chat_id)
-    return "There are {} blacklisted words.".format(blacklisted)
+    return "Hiện có {} từ cấm trong nhóm.".format(blacklisted)
 
 
 def __stats__():
-    return "• {} blacklist triggers, across {} chats.".format(
+    return "• {} từ cấm, trên tổng số {} nhóm chat.".format(
         sql.num_blacklist_filters(), sql.num_blacklist_filter_chats()
     )
 
 
-__mod_name__ = "Bʟᴀᴄᴋʟɪsᴛ"
+__mod_name__ = "Blacklist"
 
 __help__ = """
+Danh sách từ cấm (Blacklist) dùng để ngăn chặn các từ khóa nhạy cảm xuất hiện trong nhóm. Bất cứ khi nào thành viên gửi từ cấm, tin nhắn sẽ bị xóa ngay lập tức.
 
-Blacklists are used to stop certain triggers from being said in a group. Any time the trigger is mentioned, the message will immediately be deleted. A good combo is sometimes to pair this up with warn filters!
+*LƯU Ý:* Từ cấm không áp dụng đối với Quản trị viên nhóm.
 
-*NOTE*: Blacklists do not affect group admins.
+ ❍ /blacklist*:* Xem danh sách các từ cấm hiện có.
 
- ❍ /blacklist*:* View the current blacklisted words.
-
-Admin only:
- ❍ /addblacklist <triggers>*:* Add a trigger to the blacklist. Each line is considered one trigger, so using different lines will allow you to add multiple triggers.
- ❍ /unblacklist <triggers>*:* Remove triggers from the blacklist. Same newline logic applies here, so you can remove multiple triggers at once.
- ❍ /blacklistmode <off/del/warn/ban/kick/mute/tban/tmute>*:* Action to perform when someone sends blacklisted words.
+*Chỉ dành cho Quản trị viên:*
+ ❍ /addblacklist <từ khóa>*:* Thêm từ khóa vào danh sách cấm. Mỗi dòng được tính là một từ khóa, có thể xuống dòng để thêm nhiều từ cùng lúc.
+ ❍ /unblacklist <từ khóa>*:* Xóa từ khóa khỏi danh sách cấm (hỗ trợ xuống dòng để xóa nhiều từ cùng lúc).
+ ❍ /blacklistmode <off/del/warn/mute/ban>*:* Chọn hình thức xử lý khi thành viên vi phạm từ cấm.
 """
 
 BLACKLIST_HANDLER = DisableAbleCommandHandler(
