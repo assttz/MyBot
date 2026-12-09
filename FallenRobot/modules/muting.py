@@ -1,4 +1,6 @@
 import html
+import re
+import time
 from typing import Optional
 
 from telegram import Bot, Chat, ChatPermissions, ParseMode, Update
@@ -18,37 +20,67 @@ from FallenRobot.modules.helper_funcs.extraction import (
     extract_user,
     extract_user_and_text,
 )
-from FallenRobot.modules.helper_funcs.string_handling import extract_time
 from FallenRobot.modules.log_channel import loggable
+
+
+def parse_mute_time(time_val: str) -> Optional[int]:
+    """
+    Chuyển đổi chuỗi thời gian thành timestamp kết thúc:
+    s = giây, m = phút, h = giờ, d = ngày, w = tuần, mo/th/M = tháng (30 ngày), y = năm (365 ngày).
+    """
+    raw = time_val.strip()
+    if raw.endswith("M") and raw[:-1].isdigit():
+        num = int(raw[:-1])
+        unit = "mo"
+    else:
+        match = re.fullmatch(r"(\d+)(s|m|h|d|w|mo|th|y)", raw.lower())
+        if not match:
+            return None
+        num = int(match.group(1))
+        unit = match.group(2)
+
+    if num <= 0:
+        return None
+
+    multipliers = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "mo": 2592000,   # 30 ngày
+        "th": 2592000,   # 30 ngày
+        "y": 31536000,   # 365 ngày
+    }
+    return int(time.time()) + num * multipliers[unit]
 
 
 def check_user(user_id: int, bot: Bot, chat: Chat) -> Optional[str]:
     if not user_id:
-        reply = "You don't seem to be referring to a user or the ID specified is incorrect.."
-        return reply
+        return (
+            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của người cần cấm chat."
+        )
 
     try:
         member = chat.get_member(user_id)
     except BadRequest as excp:
         if excp.message == "User not found":
-            reply = "I can't seem to find this user"
-            return reply
+            return "Không tìm thấy người dùng này trong nhóm."
         else:
             raise
 
     if user_id == bot.id:
-        reply = "I'm not gonna MUTE myself, How high are you?"
-        return reply
+        return "Tôi không thể tự cấm chat chính mình!"
 
     if is_user_admin(chat, user_id, member) or user_id in TIGERS:
-        reply = "Can't. Find someone else to mute but not this one."
-        return reply
+        return "Không thể cấm chat Quản trị viên hoặc người dùng được bảo vệ."
 
     return None
 
 
 @connection_status
 @bot_admin
+@can_restrict
 @user_admin
 @loggable
 def mute(update: Update, context: CallbackContext) -> str:
@@ -59,7 +91,7 @@ def mute(update: Update, context: CallbackContext) -> str:
     user = update.effective_user
     message = update.effective_message
 
-    user_id, reason = extract_user_and_text(message, args)
+    user_id, text_after = extract_user_and_text(message, args)
     reply = check_user(user_id, bot, chat)
 
     if reply:
@@ -68,34 +100,94 @@ def mute(update: Update, context: CallbackContext) -> str:
 
     member = chat.get_member(user_id)
 
-    log = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        f"#MUTE\n"
-        f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-        f"<b>User:</b> {mention_html(member.user.id, member.user.first_name)}"
-    )
+    time_val = None
+    mutetime = None
+    reason = ""
 
-    if reason:
-        log += f"\n<b>Reason:</b> {reason}"
+    if text_after:
+        parts = text_after.split(None, 1)
+        potential_time = parts[0]
+        parsed = parse_mute_time(potential_time)
+        if parsed is not None:
+            time_val = potential_time
+            mutetime = parsed
+            reason = parts[1] if len(parts) > 1 else ""
+        else:
+            reason = text_after
 
-    if member.can_send_messages is None or member.can_send_messages:
-        chat_permissions = ChatPermissions(can_send_messages=False)
-        bot.restrict_chat_member(chat.id, user_id, chat_permissions)
-        bot.sendMessage(
-            chat.id,
-            f"Muted <b>{html.escape(member.user.first_name)}</b> with no expiration date!",
-            parse_mode=ParseMode.HTML,
-        )
-        return log
+    if member.can_send_messages is not None and not member.can_send_messages:
+        message.reply_text("Người dùng này hiện đã bị cấm chat rồi!")
+        return ""
 
-    else:
-        message.reply_text("This user is already muted!")
+    chat_permissions = ChatPermissions(can_send_messages=False)
+
+    try:
+        if mutetime:
+            bot.restrict_chat_member(
+                chat.id, user_id, chat_permissions, until_date=mutetime
+            )
+            log = (
+                f"<b>{html.escape(chat.title)}:</b>\n"
+                f"#MUTE\n"
+                f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"<b>Thành viên:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}\n"
+                f"<b>Thời hạn:</b> {html.escape(time_val)}"
+            )
+            if reason:
+                log += f"\n<b>Lý do:</b> {html.escape(reason)}"
+
+            msg_text = (
+                f"Đã cấm chat {mention_html(member.user.id, html.escape(member.user.first_name))} "
+                f"trong thời gian <b>{html.escape(time_val)}</b>!"
+            )
+            if reason:
+                msg_text += f"\n<b>Lý do:</b> {html.escape(reason)}"
+
+            bot.sendMessage(chat.id, msg_text, parse_mode=ParseMode.HTML)
+            return log
+        else:
+            bot.restrict_chat_member(chat.id, user_id, chat_permissions)
+            log = (
+                f"<b>{html.escape(chat.title)}:</b>\n"
+                f"#MUTE\n"
+                f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"<b>Thành viên:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}\n"
+                f"<b>Thời hạn:</b> Vĩnh viễn"
+            )
+            if reason:
+                log += f"\n<b>Lý do:</b> {html.escape(reason)}"
+
+            msg_text = (
+                f"Đã cấm chat vĩnh viễn {mention_html(member.user.id, html.escape(member.user.first_name))}!"
+            )
+            if reason:
+                msg_text += f"\n<b>Lý do:</b> {html.escape(reason)}"
+
+            bot.sendMessage(chat.id, msg_text, parse_mode=ParseMode.HTML)
+            return log
+
+    except BadRequest as excp:
+        if excp.message == "Reply message not found":
+            duration_note = f"trong {time_val}" if time_val else "vĩnh viễn"
+            message.reply_text(f"Đã cấm chat thành viên {duration_note}!", quote=False)
+            return ""
+        else:
+            LOGGER.warning(update)
+            LOGGER.exception(
+                "ERROR muting user %s in chat %s (%s) due to %s",
+                user_id,
+                chat.title,
+                chat.id,
+                excp.message,
+            )
+            message.reply_text("Đã xảy ra lỗi, không thể cấm chat người dùng này.")
 
     return ""
 
 
 @connection_status
 @bot_admin
+@can_restrict
 @user_admin
 @loggable
 def unmute(update: Update, context: CallbackContext) -> str:
@@ -107,11 +199,18 @@ def unmute(update: Update, context: CallbackContext) -> str:
     user_id = extract_user(message, args)
     if not user_id:
         message.reply_text(
-            "You'll need to either give me a username to unmute, or reply to someone to be unmuted."
+            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của người cần mở chat."
         )
         return ""
 
-    member = chat.get_member(int(user_id))
+    try:
+        member = chat.get_member(int(user_id))
+    except BadRequest as excp:
+        if excp.message == "User not found":
+            message.reply_text("Không tìm thấy người dùng này trong nhóm.")
+            return ""
+        else:
+            raise
 
     if member.status != "kicked" and member.status != "left":
         if (
@@ -120,7 +219,7 @@ def unmute(update: Update, context: CallbackContext) -> str:
             and member.can_send_other_messages
             and member.can_add_web_page_previews
         ):
-            message.reply_text("This user already has the right to speak.")
+            message.reply_text("Người dùng này hiện đã có quyền nhắn tin bình thường.")
         else:
             chat_permissions = ChatPermissions(
                 can_send_messages=True,
@@ -138,120 +237,37 @@ def unmute(update: Update, context: CallbackContext) -> str:
                 pass
             bot.sendMessage(
                 chat.id,
-                f"I shall allow <b>{html.escape(member.user.first_name)}</b> to text!",
+                f"Đã mở quyền nhắn tin cho {mention_html(member.user.id, html.escape(member.user.first_name))}!",
                 parse_mode=ParseMode.HTML,
             )
             return (
                 f"<b>{html.escape(chat.title)}:</b>\n"
                 f"#UNMUTE\n"
-                f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-                f"<b>User:</b> {mention_html(member.user.id, member.user.first_name)}"
+                f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"<b>Thành viên:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
             )
     else:
         message.reply_text(
-            "This user isn't even in the chat, unmuting them won't make them talk more than they "
-            "already do!"
+            "Người dùng này hiện không có mặt trong nhóm nên không thể mở chat."
         )
 
     return ""
 
 
-@connection_status
-@bot_admin
-@can_restrict
-@user_admin
-@loggable
-def temp_mute(update: Update, context: CallbackContext) -> str:
-    bot, args = context.bot, context.args
-    chat = update.effective_chat
-    user = update.effective_user
-    message = update.effective_message
-
-    user_id, reason = extract_user_and_text(message, args)
-    reply = check_user(user_id, bot, chat)
-
-    if reply:
-        message.reply_text(reply)
-        return ""
-
-    member = chat.get_member(user_id)
-
-    if not reason:
-        message.reply_text("You haven't specified a time to mute this user for!")
-        return ""
-
-    split_reason = reason.split(None, 1)
-
-    time_val = split_reason[0].lower()
-    if len(split_reason) > 1:
-        reason = split_reason[1]
-    else:
-        reason = ""
-
-    mutetime = extract_time(message, time_val)
-
-    if not mutetime:
-        return ""
-
-    log = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        f"#TEMP MUTED\n"
-        f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-        f"<b>User:</b> {mention_html(member.user.id, member.user.first_name)}\n"
-        f"<b>Time:</b> {time_val}"
-    )
-    if reason:
-        log += f"\n<b>Reason:</b> {reason}"
-
-    try:
-        if member.can_send_messages is None or member.can_send_messages:
-            chat_permissions = ChatPermissions(can_send_messages=False)
-            bot.restrict_chat_member(
-                chat.id, user_id, chat_permissions, until_date=mutetime
-            )
-            bot.sendMessage(
-                chat.id,
-                f"Muted <b>{html.escape(member.user.first_name)}</b> for {time_val}!",
-                parse_mode=ParseMode.HTML,
-            )
-            return log
-        else:
-            message.reply_text("This user is already muted.")
-
-    except BadRequest as excp:
-        if excp.message == "Reply message not found":
-            # Do not reply
-            message.reply_text(f"Muted for {time_val}!", quote=False)
-            return log
-        else:
-            LOGGER.warning(update)
-            LOGGER.exception(
-                "ERROR muting user %s in chat %s (%s) due to %s",
-                user_id,
-                chat.title,
-                chat.id,
-                excp.message,
-            )
-            message.reply_text("Well damn, I can't mute that user.")
-
-    return ""
-
-
 __help__ = """
-*ᴀᴅᴍɪɴs ᴏɴʟʏ:*
+*Chỉ dành cho Quản trị viên:*
 
- ❍ /mute <userhandle>*:* silences a user. Can also be used as a reply, muting the replied to user.
- ❍ /tmute <userhandle> x(m/h/d)*:* mutes a user for x time. (via handle, or reply). `m` = `minutes`, `h` = `hours`, `d` = `days`.
- ❍ /unmute <userhandle>*:* unmutes a user. Can also be used as a reply, muting the replied to user.
+ ❍ /mute <ID / @username / reply> [x] [lý do]*:* Cấm chat thành viên. Nếu bỏ trống `x` sẽ cấm vĩnh viễn.
+   • Đơn vị thời gian `x`: `s` (giây), `m` (phút), `h` (giờ), `d` (ngày), `w` (tuần), `mo` / `th` (tháng), `y` (năm).
+   • _Ghi chú:_ `x` lớn hơn `30s` và nhỏ hơn `365days` (nếu nằm ngoài khoảng này Telegram sẽ tính là cấm vĩnh viễn).
+ ❍ /unmute <ID / @username / reply>*:* Gỡ cấm chat, cho phép thành viên nhắn tin lại bình thường.
 """
 
 MUTE_HANDLER = CommandHandler("mute", mute, run_async=True)
 UNMUTE_HANDLER = CommandHandler("unmute", unmute, run_async=True)
-TEMPMUTE_HANDLER = CommandHandler(["tmute", "tempmute"], temp_mute, run_async=True)
 
 dispatcher.add_handler(MUTE_HANDLER)
 dispatcher.add_handler(UNMUTE_HANDLER)
-dispatcher.add_handler(TEMPMUTE_HANDLER)
 
-__mod_name__ = "Mᴜᴛᴇ​"
-__handlers__ = [MUTE_HANDLER, UNMUTE_HANDLER, TEMPMUTE_HANDLER]
+__mod_name__ = "Mute"
+__handlers__ = [MUTE_HANDLER, UNMUTE_HANDLER]
