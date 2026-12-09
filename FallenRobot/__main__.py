@@ -92,12 +92,10 @@ buttons = [
 ]
 
 HELP_STRINGS = f"""
-*» Các tính năng nổi bật của {BOT_NAME}*
+*» Các tính năng của {BOT_NAME}*
 
 ➲ /start : Khởi động bot.
-➲ /help  : Xem danh sách các lệnh hiện có.
-  ‣ Trong chat riêng : Hiển thị hướng dẫn chi tiết cho tất cả các module được hỗ trợ.
-  ‣ Trong nhóm : Chuyển hướng sang tin nhắn riêng để xem danh sách lệnh."""
+➲ /help  : Xem danh sách các lệnh hiện có (chỉ hoạt động trong tin nhắn riêng)."""
 
 IMPORTED = {}
 MIGRATEABLE = []
@@ -497,53 +495,21 @@ và sử dụng cơ sở dữ liệu [SQLAlchemy](https://www.sqlalchemy.org) c�
 
 
 def get_help(update: Update, context: CallbackContext):
-    chat = update.effective_chat  # type: Optional[Chat]
+    chat = update.effective_chat
     args = update.effective_message.text.split(None, 1)
 
-    # ONLY send help in PM
+    # Nếu gõ /help trong nhóm chat (áp dụng cho cả Admin và thành viên)
     if chat.type != chat.PRIVATE:
-        if len(args) >= 2 and any(args[1].lower() == x for x in HELPABLE):
-            module = args[1].lower()
-            update.effective_message.reply_text(
-                f"Liên hệ với tôi qua tin nhắn riêng để xem hướng dẫn mục {module.capitalize()}",
-                reply_markup=InlineKeyboardMarkup(
-                    [
-                        [
-                            InlineKeyboardButton(
-                                text="Trợ giúp",
-                                url="https://t.me/{}?start=ghelp_{}".format(
-                                    context.bot.username, module
-                                ),
-                            )
-                        ]
-                    ]
-                ),
-            )
-            return
         update.effective_message.reply_text(
-            "» Chọn cách thức để xem danh sách lệnh trợ giúp.",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            text="Mở trong chat riêng",
-                            url="https://t.me/{}?start=help".format(
-                                context.bot.username
-                            ),
-                        )
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            text="Mở ngay tại đây",
-                            callback_data="help_back",
-                        )
-                    ],
-                ]
-            ),
+            "Vui lòng sử dụng lệnh ở chat cá nhân"
         )
+        try:
+            update.effective_message.delete()
+        except Exception:
+            pass
         return
 
-    elif len(args) >= 2 and any(args[1].lower() == x for x in HELPABLE):
+    if len(args) >= 2 and any(args[1].lower() == x for x in HELPABLE):
         module = args[1].lower()
         text = (
             "Đây là hướng dẫn chi tiết cho module *{}*:\n".format(
@@ -558,7 +524,6 @@ def get_help(update: Update, context: CallbackContext):
                 [[InlineKeyboardButton(text="◁ Quay lại", callback_data="help_back")]]
             ),
         )
-
     else:
         send_help(chat.id, HELP_STRINGS)
 
@@ -691,9 +656,9 @@ def settings_button(update: Update, context: CallbackContext):
 
 
 def get_settings(update: Update, context: CallbackContext):
-    chat = update.effective_chat  # type: Optional[Chat]
-    user = update.effective_user  # type: Optional[User]
-    msg = update.effective_message  # type: Optional[Message]
+    chat = update.effective_chat
+    user = update.effective_user
+    msg = update.effective_message
 
     # ONLY send settings in PM
     if chat.type != chat.PRIVATE:
@@ -723,7 +688,7 @@ def get_settings(update: Update, context: CallbackContext):
 
 
 def migrate_chats(update: Update, context: CallbackContext):
-    msg = update.effective_message  # type: Optional[Message]
+    msg = update.effective_message
     if msg.migrate_to_chat_id:
         old_chat = update.effective_chat.id
         new_chat = msg.migrate_to_chat_id
