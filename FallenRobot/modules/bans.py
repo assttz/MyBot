@@ -28,7 +28,6 @@ from FallenRobot.modules.helper_funcs.chat_status import (
     user_can_ban,
 )
 from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
-from FallenRobot.modules.helper_funcs.string_handling import extract_time
 from FallenRobot.modules.log_channel import gloggable, loggable
 
 
@@ -48,82 +47,106 @@ def ban(update: Update, context: CallbackContext) -> str:
     user_id, reason = extract_user_and_text(message, args)
 
     if not user_id:
-        message.reply_text("I doubt that's a user.")
+        message.reply_text(
+            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của người cần cấm."
+        )
         return log_message
+
+    target_user = None
+    member = None
     try:
         member = chat.get_member(user_id)
+        target_user = member.user
     except BadRequest as excp:
         if excp.message != "User not found":
             raise
-        message.reply_text("Can't seem to find this person.")
-        return log_message
+        try:
+            target_user = bot.get_chat(user_id)
+        except BadRequest:
+            message.reply_text("Không tìm thấy người dùng này.")
+            return log_message
+
     if user_id == bot.id:
-        message.reply_text("Oh yeah, ban myself, noob!")
+        message.reply_text("Tôi không thể tự cấm chính mình!")
         return log_message
 
-    if is_user_ban_protected(chat, user_id, member) and user not in DEV_USERS:
+    if member and is_user_ban_protected(chat, user_id, member) and user.id not in DEV_USERS:
         if user_id == OWNER_ID:
-            message.reply_text("Trying to put me against a God level disaster huh?")
+            message.reply_text("Không thể cấm chủ sở hữu bot!")
         elif user_id in DEV_USERS:
-            message.reply_text("I can't act against our own.")
+            message.reply_text("Không thể cấm nhà phát triển bot.")
         elif user_id in DRAGONS:
-            message.reply_text(
-                "Fighting this Dragon here will put civilian lives at risk."
-            )
+            message.reply_text("Người dùng này thuộc cấp quản trị cao nhất, không thể cấm.")
         elif user_id in DEMONS:
-            message.reply_text(
-                "Bring an order from Heroes association to fight a Demon disaster."
-            )
+            message.reply_text("Người dùng này thuộc đội ngũ hỗ trợ, không thể cấm.")
         elif user_id in TIGERS:
-            message.reply_text(
-                "Bring an order from Heroes association to fight a Tiger disaster."
-            )
+            message.reply_text("Người dùng này thuộc danh sách ưu tiên, không thể cấm.")
         elif user_id in WOLVES:
-            message.reply_text("Wolf abilities make them ban immune!")
+            message.reply_text("Người dùng này có quyền miễn nhiễm lệnh cấm!")
         else:
-            message.reply_text("This user has immunity and cannot be banned.")
+            message.reply_text("Người dùng này là Quản trị viên nên không thể bị cấm.")
         return log_message
-    if message.text.startswith("/s"):
-        silent = True
-        if not can_delete(chat, context.bot.id):
-            return ""
-    else:
-        silent = False
+
+    cmd_text = message.text.split()[0].lower()
+    silent = cmd_text.startswith("/sban")
+    delete_msg = cmd_text.startswith("/dban")
+
+    if silent and not can_delete(chat, context.bot.id):
+        return ""
+
+    target_name = html.escape(target_user.first_name or str(user_id))
+    tag_prefix = "SBAN" if silent else ("DBAN" if delete_msg else "BAN")
+
     log = (
         f"<b>{html.escape(chat.title)}:</b>\n"
-        f"#{'S' if silent else ''}ʙᴀɴɴᴇᴅ\n"
-        f"<b>ʙᴀɴɴᴇᴅ ʙʏ:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
-        f"<b>ᴜsᴇʀ:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
+        f"#{tag_prefix}\n"
+        f"<b>Người thực hiện:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Người bị cấm:</b> {mention_html(user_id, target_name)} (<code>{user_id}</code>)"
     )
     if reason:
-        log += "\n<b>ʀᴇᴀsᴏɴ:</b> {}".format(reason)
+        log += f"\n<b>Lý do:</b> {html.escape(reason)}"
 
     try:
         chat.ban_member(user_id)
 
         if silent:
             if message.reply_to_message:
-                message.reply_to_message.delete()
-            message.delete()
+                try:
+                    message.reply_to_message.delete()
+                except BadRequest:
+                    pass
+            try:
+                message.delete()
+            except BadRequest:
+                pass
             return log
 
-        # bot.send_sticker(chat.id, BAN_STICKER)  # banhammer marie sticker
+        if delete_msg and can_delete(chat, context.bot.id):
+            if message.reply_to_message:
+                try:
+                    message.reply_to_message.delete()
+                except BadRequest:
+                    pass
+            try:
+                message.delete()
+            except BadRequest:
+                pass
+
         reply = (
-            f"<code>❕</code><b>ʙᴀɴ ᴇᴠᴇɴᴛ</b>\n"
-            f"<code> </code><b>•  ʙᴀɴɴᴇᴅ ʙʏ:</b> {mention_html(user.id, user.first_name)}\n"
-            f"<code> </code><b>•  ᴜsᴇʀ:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
+            f"<code>❕</code><b>ĐÃ CẤM THÀNH VIÊN</b>\n"
+            f"<code> </code><b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<code> </code><b>• Thành viên:</b> {mention_html(user_id, target_name)} (<code>{user_id}</code>)"
         )
         if reason:
-            reply += f"\n<code> </code><b>•  ʀᴇᴀsᴏɴ:</b> \n{html.escape(reason)}"
+            reply += f"\n<code> </code><b>• Lý do:</b> {html.escape(reason)}"
         bot.sendMessage(chat.id, reply, parse_mode=ParseMode.HTML)
         return log
 
     except BadRequest as excp:
         if excp.message == "Reply message not found":
-            # Do not reply
             if silent:
                 return log
-            message.reply_text("ʙᴀɴɴᴇᴅ !", quote=False)
+            message.reply_text("Đã cấm thành viên khỏi nhóm!", quote=False)
             return log
         else:
             LOGGER.warning(update)
@@ -134,154 +157,7 @@ def ban(update: Update, context: CallbackContext) -> str:
                 chat.id,
                 excp.message,
             )
-            message.reply_text("Uhm...that didn't work...")
-
-    return log_message
-
-
-@connection_status
-@bot_admin
-@can_restrict
-@user_admin
-@user_can_ban
-@loggable
-def temp_ban(update: Update, context: CallbackContext) -> str:
-    chat = update.effective_chat
-    user = update.effective_user
-    message = update.effective_message
-    log_message = ""
-    bot, args = context.bot, context.args
-    user_id, reason = extract_user_and_text(message, args)
-
-    if not user_id:
-        message.reply_text("I doubt that's a user.")
-        return log_message
-
-    try:
-        member = chat.get_member(user_id)
-    except BadRequest as excp:
-        if excp.message != "User not found":
-            raise
-        message.reply_text("I can't seem to find this user.")
-        return log_message
-    if user_id == bot.id:
-        message.reply_text("I'm not gonna BAN myself, are you crazy?")
-        return log_message
-
-    if is_user_ban_protected(chat, user_id, member):
-        message.reply_text("I don't feel like it.")
-        return log_message
-
-    if not reason:
-        message.reply_text("You haven't specified a time to ban this user for!")
-        return log_message
-
-    split_reason = reason.split(None, 1)
-
-    time_val = split_reason[0].lower()
-    reason = split_reason[1] if len(split_reason) > 1 else ""
-    bantime = extract_time(message, time_val)
-
-    if not bantime:
-        return log_message
-
-    log = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        "ᴛᴇᴍᴩ ʙᴀɴ\n"
-        f"<b>ʙᴀɴɴᴇᴅ ʙʏ:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
-        f"<b>ᴜsᴇʀ:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}\n"
-        f"<b>ᴛɪᴍᴇ:</b> {time_val}"
-    )
-    if reason:
-        log += "\n<b>ʀᴇᴀsᴏɴ:</b> {}".format(reason)
-
-    try:
-        chat.ban_member(user_id, until_date=bantime)
-        # bot.send_sticker(chat.id, BAN_STICKER)  # banhammer marie sticker
-        bot.sendMessage(
-            chat.id,
-            f"ʙᴀɴɴᴇᴅ! ᴜsᴇʀ {mention_html(member.user.id, html.escape(member.user.first_name))} "
-            f"ɪs ɴᴏᴡ ʙᴀɴɴᴇᴅ ғᴏʀ {time_val}.",
-            parse_mode=ParseMode.HTML,
-        )
-        return log
-
-    except BadRequest as excp:
-        if excp.message == "Reply message not found":
-            # Do not reply
-            message.reply_text(
-                f"Banned! User will be banned for {time_val}.", quote=False
-            )
-            return log
-        else:
-            LOGGER.warning(update)
-            LOGGER.exception(
-                "ERROR banning user %s in chat %s (%s) due to %s",
-                user_id,
-                chat.title,
-                chat.id,
-                excp.message,
-            )
-            message.reply_text("Well damn, I can't ban that user.")
-
-    return log_message
-
-
-@connection_status
-@bot_admin
-@can_restrict
-@user_admin
-@user_can_ban
-@loggable
-def kick(update: Update, context: CallbackContext) -> str:
-    chat = update.effective_chat
-    user = update.effective_user
-    message = update.effective_message
-    log_message = ""
-    bot, args = context.bot, context.args
-    user_id, reason = extract_user_and_text(message, args)
-
-    if not user_id:
-        message.reply_text("I doubt that's a user.")
-        return log_message
-
-    try:
-        member = chat.get_member(user_id)
-    except BadRequest as excp:
-        if excp.message != "User not found":
-            raise
-
-        message.reply_text("I can't seem to find this user.")
-        return log_message
-    if user_id == bot.id:
-        message.reply_text("Yeahhh I'm not gonna do that.")
-        return log_message
-
-    if is_user_ban_protected(chat, user_id):
-        message.reply_text("I really wish I could kick this user....")
-        return log_message
-
-    res = chat.unban_member(user_id)  # unban on current user = kick
-    if res:
-        # bot.send_sticker(chat.id, BAN_STICKER)  # banhammer marie sticker
-        bot.sendMessage(
-            chat.id,
-            f"One Kicked! {mention_html(member.user.id, html.escape(member.user.first_name))}.",
-            parse_mode=ParseMode.HTML,
-        )
-        log = (
-            f"<b>{html.escape(chat.title)}:</b>\n"
-            f"ᴋɪᴄᴋᴇᴅ\n"
-            f"<b>ᴋɪᴄᴋᴇᴅ ʙʏ:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
-            f"<b>ᴜsᴇʀ:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
-        )
-        if reason:
-            log += f"\n<b>ʀᴇᴀsᴏɴ:</b> {reason}"
-
-        return log
-
-    else:
-        message.reply_text("Well damn, I can't kick that user.")
+            message.reply_text("Đã xảy ra lỗi, không thể cấm người dùng này.")
 
     return log_message
 
@@ -291,14 +167,14 @@ def kick(update: Update, context: CallbackContext) -> str:
 def kickme(update: Update, context: CallbackContext):
     user_id = update.effective_message.from_user.id
     if is_user_admin(update.effective_chat, user_id):
-        update.effective_message.reply_text("I wish I could... but you're an admin.")
+        update.effective_message.reply_text("Bạn là Quản trị viên nên tôi không thể mời bạn rời nhóm.")
         return
 
-    res = update.effective_chat.unban_member(user_id)  # unban on current user = kick
+    res = update.effective_chat.unban_member(user_id)
     if res:
-        update.effective_message.reply_text("*kicks you out of the group*")
+        update.effective_message.reply_text("Đã mời bạn rời khỏi nhóm theo yêu cầu.")
     else:
-        update.effective_message.reply_text("Huh? I can't :/")
+        update.effective_message.reply_text("Không thể thực hiện yêu cầu này.")
 
 
 @connection_status
@@ -316,35 +192,47 @@ def unban(update: Update, context: CallbackContext) -> str:
     user_id, reason = extract_user_and_text(message, args)
 
     if not user_id:
-        message.reply_text("I doubt that's a user.")
+        message.reply_text(
+            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn."
+        )
         return log_message
 
+    target_user = None
     try:
         member = chat.get_member(user_id)
+        target_user = member.user
     except BadRequest as excp:
         if excp.message != "User not found":
             raise
-        message.reply_text("I can't seem to find this user.")
-        return log_message
+        try:
+            target_user = bot.get_chat(user_id)
+        except BadRequest:
+            message.reply_text("Không tìm thấy người dùng này.")
+            return log_message
+
     if user_id == bot.id:
-        message.reply_text("How would I unban myself if I wasn't here...?")
+        message.reply_text("Tôi không bị cấm nên không thể tự gỡ cấm!")
         return log_message
 
     if is_user_in_chat(chat, user_id):
-        message.reply_text("Isn't this person already here??")
+        message.reply_text("Người dùng này hiện vẫn đang ở trong nhóm.")
         return log_message
 
     chat.unban_member(user_id)
-    message.reply_text("Yep, this user can join!")
+    target_name = html.escape(target_user.first_name or str(user_id))
+    message.reply_text(
+        f"Đã gỡ cấm cho {mention_html(user_id, target_name)}! Người này có thể tham gia lại nhóm.",
+        parse_mode=ParseMode.HTML,
+    )
 
     log = (
         f"<b>{html.escape(chat.title)}:</b>\n"
-        f"ᴜɴʙᴀɴɴᴇᴅ\n"
-        f"<b>ᴜɴʙᴀɴɴᴇᴅ ʙʏ:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
-        f"<b>ᴜsᴇʀ:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
+        f"#UNBAN\n"
+        f"<b>Người thực hiện:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Người được gỡ cấm:</b> {mention_html(user_id, target_name)} (<code>{user_id}</code>)"
     )
     if reason:
-        log += f"\n<b>ʀᴇᴀsᴏɴ:</b> {reason}"
+        log += f"\n<b>Lý do:</b> {html.escape(reason)}"
 
     return log
 
@@ -357,13 +245,13 @@ def selfunban(context: CallbackContext, update: Update) -> str:
     message = update.effective_message
     user = update.effective_user
     bot, args = context.bot, context.args
-    if user.id not in DRAGONS or user.id not in TIGERS:
+    if user.id not in DRAGONS and user.id not in TIGERS:
         return
 
     try:
         chat_id = int(args[0])
-    except:
-        message.reply_text("Give a valid chat ID.")
+    except Exception:
+        message.reply_text("Vui lòng nhập ID nhóm hợp lệ.")
         return
 
     chat = bot.get_chat(chat_id)
@@ -372,42 +260,39 @@ def selfunban(context: CallbackContext, update: Update) -> str:
         member = chat.get_member(user.id)
     except BadRequest as excp:
         if excp.message == "User not found":
-            message.reply_text("I can't seem to find this user.")
+            message.reply_text("Không tìm thấy thông tin của bạn trong nhóm này.")
             return
         else:
             raise
 
     if is_user_in_chat(chat, user.id):
-        message.reply_text("Aren't you already in the chat??")
+        message.reply_text("Bạn hiện đã ở trong nhóm rồi.")
         return
 
     chat.unban_member(user.id)
-    message.reply_text("Yep, I have unbanned you.")
+    message.reply_text("Đã gỡ cấm cho bạn thành công.")
 
     log = (
         f"<b>{html.escape(chat.title)}:</b>\n"
-        f"ᴜɴʙᴀɴɴᴇᴅ\n"
-        f"<b>ᴜɴʙᴀɴɴᴇᴅ ʙʏ:</b> {mention_html(user.id, user.first_name)}\n"
-        f"<b>ᴜsᴇʀ:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
+        f"#UNBAN\n"
+        f"<b>Người thực hiện:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Người được gỡ cấm:</b> {mention_html(member.user.id, html.escape(member.user.first_name))}"
     )
 
     return log
 
 
 __help__ = """
- ❍ /kickme*:* kicks the user who issued the command
+ ❍ /kickme*:* Tự rời khỏi nhóm hiện tại.
 
-*Admins only:*
- ❍ /ban <userhandle>*:* bans a user. (via handle, or reply)
- ❍ /sban <userhandle>*:* Silently ban a user. Deletes command, Replied message and doesn't reply. (via handle, or reply)
- ❍ /tban <userhandle> x(m/h/d)*:* bans a user for `x` time. (via handle, or reply). `m` = `minutes`, `h` = `hours`, `d` = `days`.
- ❍ /unban <userhandle>*:* unbans a user. (via handle, or reply)
- ❍ /kick <userhandle>*:* kicks a user out of the group, (via handle, or reply)
+*Chỉ dành cho Quản trị viên:*
+ ❍ /ban <ID / @username / reply> [lý do]*:* Cấm vĩnh viễn thành viên khỏi nhóm.
+ ❍ /dban <ID / @username / reply> [lý do]*:* Cấm thành viên và xóa tin nhắn của họ.
+ ❍ /sban <ID / @username / reply>*:* Cấm im lặng (xóa lệnh, xóa tin nhắn được reply và không gửi thông báo).
+ ❍ /unban <ID / @username / reply>*:* Gỡ cấm cho thành viên để họ có thể tham gia lại nhóm.
 """
 
-BAN_HANDLER = CommandHandler(["ban", "sban"], ban, run_async=True)
-TEMPBAN_HANDLER = CommandHandler(["tban"], temp_ban, run_async=True)
-KICK_HANDLER = CommandHandler("kick", kick, run_async=True)
+BAN_HANDLER = CommandHandler(["ban", "sban", "dban"], ban, run_async=True)
 UNBAN_HANDLER = CommandHandler("unban", unban, run_async=True)
 ROAR_HANDLER = CommandHandler("roar", selfunban, run_async=True)
 KICKME_HANDLER = DisableAbleCommandHandler(
@@ -415,17 +300,13 @@ KICKME_HANDLER = DisableAbleCommandHandler(
 )
 
 dispatcher.add_handler(BAN_HANDLER)
-dispatcher.add_handler(TEMPBAN_HANDLER)
-dispatcher.add_handler(KICK_HANDLER)
 dispatcher.add_handler(UNBAN_HANDLER)
 dispatcher.add_handler(ROAR_HANDLER)
 dispatcher.add_handler(KICKME_HANDLER)
 
-__mod_name__ = "Bᴀɴs"
+__mod_name__ = "Bans"
 __handlers__ = [
     BAN_HANDLER,
-    TEMPBAN_HANDLER,
-    KICK_HANDLER,
     UNBAN_HANDLER,
     ROAR_HANDLER,
     KICKME_HANDLER,
