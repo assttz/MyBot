@@ -17,7 +17,7 @@ from FallenRobot import (
     dispatcher,
 )
 
-# stores admemes in memory for 10 min.
+# Lưu danh sách quản trị viên vào bộ nhớ tạm trong 10 phút.
 ADMIN_CACHE = TTLCache(maxsize=512, ttl=60 * 10, timer=perf_counter)
 THREAD_LOCK = RLock()
 
@@ -41,17 +41,13 @@ def is_user_admin(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
         or user_id in DEV_USERS
         or chat.all_members_are_administrators
         or user_id in [777000, 1087968824]
-    ):  # Count telegram and Group Anonymous as admin
+    ):  # Tính Telegram và Quản trị viên ẩn danh là Admin
         return True
     if not member:
         with THREAD_LOCK:
-            # try to fetch from cache first.
             try:
                 return user_id in ADMIN_CACHE[chat.id]
             except KeyError:
-                # keyerror happend means cache is deleted,
-                # so query bot api again and return user status
-                # while saving it in cache for future useage...
                 chat_admins = dispatcher.bot.getChatAdministrators(chat.id)
                 admin_list = [x.user.id for x in chat_admins]
                 ADMIN_CACHE[chat.id] = admin_list
@@ -84,7 +80,7 @@ def is_user_ban_protected(chat: Chat, user_id: int, member: ChatMember = None) -
         or user_id in TIGERS
         or chat.all_members_are_administrators
         or user_id in [777000, 1087968824]
-    ):  # Count telegram and Group Anonymous as admin
+    ):
         return True
 
     if not member:
@@ -101,22 +97,20 @@ def is_user_in_chat(chat: Chat, user_id: int) -> bool:
 def dev_plus(func):
     @wraps(func)
     def is_dev_plus_func(update: Update, context: CallbackContext, *args, **kwargs):
-        context.bot
         user = update.effective_user
 
-        if user.id in DEV_USERS:
+        if user and user.id in DEV_USERS:
             return func(update, context, *args, **kwargs)
         elif not user:
             pass
         elif DEL_CMDS and " " not in update.effective_message.text:
             try:
                 update.effective_message.delete()
-            except:
+            except Exception:
                 pass
         else:
             update.effective_message.reply_text(
-                "This is a developer restricted command."
-                " You do not have permissions to run this."
+                "Đây là lệnh dành riêng cho nhà phát triển. Bạn không có quyền sử dụng."
             )
 
     return is_dev_plus_func
@@ -125,7 +119,6 @@ def dev_plus(func):
 def sudo_plus(func):
     @wraps(func)
     def is_sudo_plus_func(update: Update, context: CallbackContext, *args, **kwargs):
-        context.bot
         user = update.effective_user
         chat = update.effective_chat
 
@@ -136,11 +129,11 @@ def sudo_plus(func):
         elif DEL_CMDS and " " not in update.effective_message.text:
             try:
                 update.effective_message.delete()
-            except:
+            except Exception:
                 pass
         else:
             update.effective_message.reply_text(
-                "Who dis non-admin telling me what to do? You want a punch?"
+                "Bạn không có quyền quản trị hệ thống để sử dụng lệnh này."
             )
 
     return is_sudo_plus_func
@@ -149,7 +142,6 @@ def sudo_plus(func):
 def support_plus(func):
     @wraps(func)
     def is_support_plus_func(update: Update, context: CallbackContext, *args, **kwargs):
-        context.bot
         user = update.effective_user
         chat = update.effective_chat
 
@@ -158,7 +150,7 @@ def support_plus(func):
         elif DEL_CMDS and " " not in update.effective_message.text:
             try:
                 update.effective_message.delete()
-            except:
+            except Exception:
                 pass
 
     return is_support_plus_func
@@ -169,7 +161,6 @@ def whitelist_plus(func):
     def is_whitelist_plus_func(
         update: Update, context: CallbackContext, *args, **kwargs
     ):
-        context.bot
         user = update.effective_user
         chat = update.effective_chat
 
@@ -177,7 +168,7 @@ def whitelist_plus(func):
             return func(update, context, *args, **kwargs)
         else:
             update.effective_message.reply_text(
-                f"You don't have access to use this.\nVisit @{SUPPORT_CHAT}"
+                f"Bạn không có quyền truy cập tính năng này.\nLiên hệ @{SUPPORT_CHAT}"
             )
 
     return is_whitelist_plus_func
@@ -186,7 +177,6 @@ def whitelist_plus(func):
 def user_admin(func):
     @wraps(func)
     def is_admin(update: Update, context: CallbackContext, *args, **kwargs):
-        context.bot
         user = update.effective_user
         chat = update.effective_chat
 
@@ -194,15 +184,15 @@ def user_admin(func):
             return func(update, context, *args, **kwargs)
         elif not user:
             pass
-        elif DEL_CMDS and " " not in update.effective_message.text:
-            try:
-                update.effective_message.delete()
-            except:
-                pass
         else:
             update.effective_message.reply_text(
-                "Who dis non-admin telling me what to do? You want a punch?"
+                "Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày"
             )
+            if chat.type != "private":
+                try:
+                    update.effective_message.delete()
+                except Exception:
+                    pass
 
     return is_admin
 
@@ -212,7 +202,6 @@ def user_admin_no_reply(func):
     def is_not_admin_no_reply(
         update: Update, context: CallbackContext, *args, **kwargs
     ):
-        context.bot
         user = update.effective_user
         chat = update.effective_chat
 
@@ -223,7 +212,7 @@ def user_admin_no_reply(func):
         elif DEL_CMDS and " " not in update.effective_message.text:
             try:
                 update.effective_message.delete()
-            except:
+            except Exception:
                 pass
 
     return is_not_admin_no_reply
@@ -232,7 +221,6 @@ def user_admin_no_reply(func):
 def user_not_admin(func):
     @wraps(func)
     def is_not_admin(update: Update, context: CallbackContext, *args, **kwargs):
-        context.bot
         user = update.effective_user
         chat = update.effective_chat
 
@@ -253,9 +241,9 @@ def bot_admin(func):
         message_chat_title = update.effective_message.chat.title
 
         if update_chat_title == message_chat_title:
-            not_admin = "I'm not admin! - REEEEEE"
+            not_admin = "Tôi chưa được cấp quyền Quản trị viên trong nhóm này!"
         else:
-            not_admin = f"I'm not admin in <b>{update_chat_title}</b>! - REEEEEE"
+            not_admin = f"Tôi chưa được cấp quyền Quản trị viên trong nhóm <b>{update_chat_title}</b>!"
 
         if is_bot_admin(chat, bot.id):
             return func(update, context, *args, **kwargs)
@@ -274,9 +262,9 @@ def bot_can_delete(func):
         message_chat_title = update.effective_message.chat.title
 
         if update_chat_title == message_chat_title:
-            cant_delete = "I can't delete messages here!\nMake sure I'm admin and can delete other user's messages."
+            cant_delete = "Tôi không thể xóa tin nhắn tại đây!\nHãy cấp cho tôi quyền Quản trị viên và bật quyền xóa tin nhắn."
         else:
-            cant_delete = f"I can't delete messages in <b>{update_chat_title}</b>!\nMake sure I'm admin and can delete other user's messages there."
+            cant_delete = f"Tôi không thể xóa tin nhắn trong <b>{update_chat_title}</b>!\nHãy cấp cho tôi quyền Quản trị viên và bật quyền xóa tin nhắn."
 
         if can_delete(chat, bot.id):
             return func(update, context, *args, **kwargs)
@@ -296,10 +284,10 @@ def can_pin(func):
 
         if update_chat_title == message_chat_title:
             cant_pin = (
-                "I can't pin messages here!\nMake sure I'm admin and can pin messages."
+                "Tôi không thể ghim tin nhắn tại đây!\nHãy cấp cho tôi quyền Quản trị viên và bật quyền ghim tin nhắn."
             )
         else:
-            cant_pin = f"I can't pin messages in <b>{update_chat_title}</b>!\nMake sure I'm admin and can pin messages there."
+            cant_pin = f"Tôi không thể ghim tin nhắn trong <b>{update_chat_title}</b>!\nHãy cấp cho tôi quyền Quản trị viên và bật quyền ghim tin nhắn."
 
         if chat.get_member(bot.id).can_pin_messages:
             return func(update, context, *args, **kwargs)
@@ -318,11 +306,11 @@ def can_promote(func):
         message_chat_title = update.effective_message.chat.title
 
         if update_chat_title == message_chat_title:
-            cant_promote = "I can't promote/demote people here!\nMake sure I'm admin and can appoint new admins."
+            cant_promote = "Tôi không thể bổ nhiệm hoặc bãi nhiệm Quản trị viên tại đây!\nHãy bật quyền thêm quản trị viên mới cho tôi."
         else:
             cant_promote = (
-                f"I can't promote/demote people in <b>{update_chat_title}</b>!\n"
-                f"Make sure I'm admin there and can appoint new admins."
+                f"Tôi không thể bổ nhiệm hoặc bãi nhiệm Quản trị viên trong <b>{update_chat_title}</b>!\n"
+                f"Hãy bật quyền thêm quản trị viên mới cho tôi."
             )
 
         if chat.get_member(bot.id).can_promote_members:
@@ -342,9 +330,9 @@ def can_restrict(func):
         message_chat_title = update.effective_message.chat.title
 
         if update_chat_title == message_chat_title:
-            cant_restrict = "I can't restrict people here!\nMake sure I'm admin and can restrict users."
+            cant_restrict = "Tôi không thể hạn chế thành viên tại đây!\nHãy cấp cho tôi quyền Quản trị viên và bật quyền chặn người dùng."
         else:
-            cant_restrict = f"I can't restrict people in <b>{update_chat_title}</b>!\nMake sure I'm admin there and can restrict users."
+            cant_restrict = f"Tôi không thể hạn chế thành viên trong <b>{update_chat_title}</b>!\nHãy cấp cho tôi quyền Quản trị viên và bật quyền chặn người dùng."
 
         if chat.get_member(bot.id).can_restrict_members:
             return func(update, context, *args, **kwargs)
@@ -359,7 +347,6 @@ def can_restrict(func):
 def user_can_ban(func):
     @wraps(func)
     def user_is_banhammer(update: Update, context: CallbackContext, *args, **kwargs):
-        context.bot
         user = update.effective_user.id
         member = update.effective_chat.get_member(user)
         if (
@@ -367,7 +354,9 @@ def user_can_ban(func):
             and user not in DRAGONS
             and user not in [777000, 1087968824]
         ):
-            update.effective_message.reply_text("ðŸ˜¹ Sorry You can't do that")
+            update.effective_message.reply_text(
+                "Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày"
+            )
             return ""
         return func(update, context, *args, **kwargs)
 
@@ -392,7 +381,7 @@ def connection_status(func):
         else:
             if update.effective_message.chat.type == "private":
                 update.effective_message.reply_text(
-                    "Send /connect in a group that you and I have in common first."
+                    "Vui lòng gửi lệnh /connect trong nhóm mà bạn và tôi cùng tham gia trước."
                 )
                 return connected_status
 
