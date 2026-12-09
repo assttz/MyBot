@@ -1,6 +1,9 @@
+import html
 import importlib
+import json
 import re
 import time
+import traceback
 from platform import python_version as y
 from sys import argv
 
@@ -71,6 +74,15 @@ def get_readable_time(seconds: int) -> str:
     return ping_time
 
 
+def build_help_keyboard(page_num: int):
+    keyboard = paginate_modules(page_num, HELPABLE, "help")
+    for row in keyboard:
+        for btn in row:
+            if "HOME" in btn.text.upper():
+                btn.text = "• Trang Chủ •"
+    return InlineKeyboardMarkup(keyboard)
+
+
 PM_START_TEXT = "Xin chào, rất hân hạnh được làm việc cùng bạn"
 
 buttons = [
@@ -132,11 +144,35 @@ HIDDEN_HELP = [
     "wiki",
 ]
 
+# Đổi tên hiển thị chuẩn (font chữ bình thường) cho các nút trong Trợ giúp & Lệnh
+CUSTOM_MOD_NAMES = {
+    "antiflood": "Chống Spam",
+    "admin": "Admins",
+    "approve": "Whitelist",
+    "blacklist": "Blacklist",
+    "bans": "Bans",
+    "disable": "Disable",
+    "cust_filters": "Filters",
+    "group": "Group",
+    "userinfo": "Infos",
+    "locks": "Locks",
+    "muting": "Mute",
+    "notes": "Ghi Chú",
+    "purge": "Del",
+    "rules": "Rules",
+    "tagall": "Tag All",
+    "warns": "Warns",
+    "welcome": "Welcome",
+}
+
 if not IMPORTED:
     for module_name in ALL_MODULES:
         imported_module = importlib.import_module("FallenRobot.modules." + module_name)
         if not hasattr(imported_module, "__mod_name__"):
             imported_module.__mod_name__ = imported_module.__name__
+
+        if module_name.lower() in CUSTOM_MOD_NAMES:
+            imported_module.__mod_name__ = CUSTOM_MOD_NAMES[module_name.lower()]
 
         if imported_module.__mod_name__.lower() not in IMPORTED:
             IMPORTED[imported_module.__mod_name__.lower()] = imported_module
@@ -178,7 +214,7 @@ if not IMPORTED:
 # do not async
 def send_help(chat_id, text, keyboard=None):
     if not keyboard:
-        keyboard = InlineKeyboardMarkup(paginate_modules(0, HELPABLE, "help"))
+        keyboard = build_help_keyboard(0)
     dispatcher.bot.send_message(
         chat_id=chat_id,
         text=text,
@@ -218,8 +254,8 @@ def start(update: Update, context: CallbackContext):
                 else:
                     send_settings(match.group(1), update.effective_user.id, True)
 
-            elif args[0][1:].isdigit() and "rᴜʟᴇs" in IMPORTED:
-                IMPORTED["rᴜʟᴇs"].send_rules(update, args[0], from_pm=True)
+            elif args[0][1:].isdigit() and "rules" in IMPORTED:
+                IMPORTED["rules"].send_rules(update, args[0], from_pm=True)
 
         else:
             update.effective_message.reply_text(
@@ -229,11 +265,8 @@ def start(update: Update, context: CallbackContext):
                 timeout=60,
             )
     else:
-        update.effective_message.reply_photo(
-            START_IMG,
-            caption="Bot đang hoạt động!\n<b>Thời gian hoạt động liên tục:</b> <code>{}</code>".format(
-                uptime
-            ),
+        update.effective_message.reply_text(
+            f"Đang làm việc liên tục {uptime}",
             parse_mode=ParseMode.HTML,
         )
 
@@ -316,9 +349,7 @@ def help_button(update, context):
             query.message.edit_text(
                 text=HELP_STRINGS,
                 parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup(
-                    paginate_modules(curr_page - 1, HELPABLE, "help")
-                ),
+                reply_markup=build_help_keyboard(curr_page - 1),
             )
 
         elif next_match:
@@ -326,18 +357,14 @@ def help_button(update, context):
             query.message.edit_text(
                 text=HELP_STRINGS,
                 parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup(
-                    paginate_modules(next_page + 1, HELPABLE, "help")
-                ),
+                reply_markup=build_help_keyboard(next_page + 1),
             )
 
         elif back_match:
             query.message.edit_text(
                 text=HELP_STRINGS,
                 parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup(
-                    paginate_modules(0, HELPABLE, "help")
-                ),
+                reply_markup=build_help_keyboard(0),
             )
 
         context.bot.answer_callback_query(query.id)
@@ -689,6 +716,7 @@ def get_settings(update: Update, context: CallbackContext):
             )
         else:
             text = "Nhấn vào đây để kiểm tra cài đặt của bạn."
+            msg.reply_text(text)
 
     else:
         send_settings(chat.id, user.id, True)
