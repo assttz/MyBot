@@ -92,7 +92,7 @@ buttons = [
 ]
 
 HELP_STRINGS = f"""
-*» Các tính năng của {BOT_NAME}*
+*» Các tính năng nổi bật của {BOT_NAME}*
 
 ➲ /start : Khởi động bot.
 ➲ /help  : Xem danh sách các lệnh hiện có (chỉ hoạt động trong tin nhắn riêng)."""
@@ -109,6 +109,7 @@ USER_SETTINGS = {}
 
 # Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh (lệnh vẫn chạy bình thường)
 HIDDEN_HELP = [
+    "afk",
     "blacklist_stickers",
     "cleaner",
     "currency_converter",
@@ -143,7 +144,6 @@ HIDDEN_HELP = [
 
 # Đổi tên hiển thị chuẩn (font chữ bình thường) cho các nút trong Trợ giúp & Lệnh
 CUSTOM_MOD_NAMES = {
-    "afk": "Afk",
     "antiflood": "Chống Spam",
     "admin": "Admins",
     "approve": "Whitelist",
@@ -704,6 +704,73 @@ def migrate_chats(update: Update, context: CallbackContext):
 
     LOGGER.info("Successfully migrated!")
     raise DispatcherHandlerStop
+
+
+# Lưu lại ID tin nhắn gần nhất của bot theo từng nhóm chat để tự động xóa khi gửi tin mới
+LAST_BOT_MSG = {}
+
+_orig_send_message = dispatcher.bot.send_message
+_orig_send_photo = dispatcher.bot.send_photo
+_orig_send_video = dispatcher.bot.send_video
+_orig_send_animation = dispatcher.bot.send_animation
+_orig_send_document = dispatcher.bot.send_document
+
+
+def _track_and_cleanup_bot_msg(chat_id, sent_msg):
+    try:
+        # Chỉ áp dụng tự xóa trong nhóm chat (chat_id < 0), giữ nguyên lịch sử trong chat riêng
+        if isinstance(chat_id, int) and chat_id < 0 and sent_msg:
+            prev_msg_id = LAST_BOT_MSG.get(chat_id)
+            if prev_msg_id and prev_msg_id != sent_msg.message_id:
+                try:
+                    dispatcher.bot.delete_message(chat_id=chat_id, message_id=prev_msg_id)
+                except Exception:
+                    pass
+            LAST_BOT_MSG[chat_id] = sent_msg.message_id
+    except Exception:
+        pass
+
+
+def _wrapped_send_message(*args, **kwargs):
+    sent = _orig_send_message(*args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    _track_and_cleanup_bot_msg(chat_id, sent)
+    return sent
+
+
+def _wrapped_send_photo(*args, **kwargs):
+    sent = _orig_send_photo(*args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    _track_and_cleanup_bot_msg(chat_id, sent)
+    return sent
+
+
+def _wrapped_send_video(*args, **kwargs):
+    sent = _orig_send_video(*args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    _track_and_cleanup_bot_msg(chat_id, sent)
+    return sent
+
+
+def _wrapped_send_animation(*args, **kwargs):
+    sent = _orig_send_animation(*args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    _track_and_cleanup_bot_msg(chat_id, sent)
+    return sent
+
+
+def _wrapped_send_document(*args, **kwargs):
+    sent = _orig_send_document(*args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    _track_and_cleanup_bot_msg(chat_id, sent)
+    return sent
+
+
+dispatcher.bot.send_message = _wrapped_send_message
+dispatcher.bot.send_photo = _wrapped_send_photo
+dispatcher.bot.send_video = _wrapped_send_video
+dispatcher.bot.send_animation = _wrapped_send_animation
+dispatcher.bot.send_document = _wrapped_send_document
 
 
 def main():
