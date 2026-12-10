@@ -1,10 +1,10 @@
+import gc
 import html
 import importlib
 import json
 import re
 import time
 import traceback
-from sys import argv
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
 from telegram.error import (
@@ -31,11 +31,8 @@ from FallenRobot import (
     LOGGER,
     OWNER_ID,
     SUPPORT_CHAT,
-    TOKEN,
     StartTime,
     dispatcher,
-    pbot,
-    telethn,
     updater,
 )
 from FallenRobot.modules import ALL_MODULES
@@ -307,7 +304,6 @@ def error_callback(update: Update, context: CallbackContext):
     except BadRequest as e:
         LOGGER.debug(f"BadRequest caught: {e}")
     except (TimedOut, NetworkError):
-        # Bỏ qua lỗi rớt kết nối mạng tạm thời từ Telegram API để không spam log
         pass
     except ChatMigrated as err:
         LOGGER.info(f"Chat migrated to: {err}")
@@ -706,6 +702,7 @@ def migrate_chats(update: Update, context: CallbackContext):
 # ==============================================================================
 ADMIN_LAST_CMD = {}  # {(chat_id, user_id): (message_id, timestamp)}
 ADMIN_CMD_WINDOW_SECONDS = 300  # 5 phút
+MAX_ADMIN_CMD_ENTRIES = 5000
 
 
 def track_admin_commands(update: Update, context: CallbackContext):
@@ -741,6 +738,8 @@ def track_admin_commands(update: Update, context: CallbackContext):
             except Exception:
                 pass
 
+    if len(ADMIN_LAST_CMD) >= MAX_ADMIN_CMD_ENTRIES:
+        ADMIN_LAST_CMD.clear()
     ADMIN_LAST_CMD[key] = (msg.message_id, now)
 
 
@@ -779,6 +778,8 @@ def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
                     )
                 except Exception:
                     pass
+            if len(LAST_BOT_MSG) >= 5000:
+                LAST_BOT_MSG.clear()
             LAST_BOT_MSG[chat_id] = sent_msg.message_id
     except Exception:
         pass
@@ -858,6 +859,11 @@ Bot.send_document = _wrapped_bot_send_document
 Bot.delete_message = _wrapped_bot_delete_message
 
 
+def _memory_cleanup_job(context: CallbackContext):
+    """Dọn dẹp bộ nhớ RAM định kỳ mỗi 10 phút để tránh OOM trên Render."""
+    gc.collect()
+
+
 def main():
     start_handler = CommandHandler("start", start, run_async=True)
 
@@ -898,31 +904,20 @@ def main():
 
     dispatcher.add_error_handler(error_callback)
 
-    LOGGER.info("Using long polling.")
+    if updater and updater.job_queue:
+        updater.job_queue.run_repeating(
+            _memory_cleanup_job,
+            interval=600,
+            first=600,
+            name="memory_cleanup_job",
+        )
+
+    LOGGER.info("Using long polling (PTB-only lightweight mode).")
     updater.start_polling(timeout=15, read_latency=4, drop_pending_updates=True)
-
-    if len(argv) not in (1, 3, 4):
-        try:
-            telethn.disconnect()
-        except Exception:
-            pass
-    else:
-        try:
-            telethn.run_until_disconnected()
-        except Exception:
-            pass
-
     updater.idle()
 
 
 if __name__ == "__main__":
     LOGGER.info("Successfully loaded modules: " + str(ALL_MODULES))
-    try:
-        telethn.start(bot_token=TOKEN)
-    except Exception as e:
-        LOGGER.warning(f"Telethon tạm chưa thể khởi động (bỏ qua để bot chính chạy): {e}")
-    try:
-        pbot.start()
-    except Exception as e:
-        LOGGER.warning(f"Pyrogram tạm chưa thể khởi động (bỏ qua để bot chính chạy): {e}")
+    # Đã tắt Telethon & Pyrogram để tiết kiệm ~130MB RAM trên Render
     main()
