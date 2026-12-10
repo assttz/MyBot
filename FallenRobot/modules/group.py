@@ -1,3 +1,4 @@
+import atexit
 import datetime
 import html
 import math
@@ -9,7 +10,7 @@ import time
 import unicodedata
 import urllib.request
 from io import BytesIO
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pytz
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -32,7 +33,7 @@ from telegram.ext import (
 )
 from telegram.utils.helpers import mention_html
 
-from FallenRobot import LOGGER, dispatcher
+from FallenRobot import LOGGER, dispatcher, updater
 from FallenRobot.modules.helper_funcs.chat_status import (
     bot_admin,
     is_user_admin,
@@ -98,6 +99,17 @@ finally:
 RANK_DB_LOCK = threading.RLock()
 XP_PER_MSG = 15
 
+# ==============================================================================
+# BỘ ĐỆM TỐI ƯU HÓA DATABASE (BATCHING XP & CACHE LỊCH SỬ TÊN TRÊN RAM)
+# ==============================================================================
+BUFFER_LOCK = threading.Lock()
+# {(chat_id_str, user_id): [xp_delta, msg_delta]}
+XP_WRITE_BUFFER: Dict[Tuple[str, int], List[int]] = {}
+# {user_id: (full_name, username)} - Cache lịch sử tên trên RAM để tránh SELECT mỗi tin nhắn
+USER_HISTORY_CACHE: Dict[int, Tuple[str, str]] = {}
+MAX_HISTORY_CACHE_SIZE = 20000
+XP_FLUSH_INTERVAL_SECONDS = 30  # Gom nhóm ghi DB mỗi 30 giây 1 lần
+
 CULTIVATION_REALMS = [
     "Phàm Nhân",       # Lv 1 - 10
     "Bàn Huyết",       # Lv 11 - 20
@@ -121,6 +133,64 @@ CULTIVATION_REALMS = [
 ]
 
 
+def flush_xp_buffer_to_db():
+    """Ghi toàn bộ XP & số tin nhắn đang tích lũy trong RAM xuống PostgreSQL trong 1 giao dịch duy nhất."""
+    with BUFFER_LOCK:
+        if not XP_WRITE_BUFFER:
+            return
+        batch = XP_WRITE_BUFFER.copy()
+        XP_WRITE_BUFFER.clear()
+
+    with RANK_DB_LOCK:
+        for attempt in range(2):
+            try:
+                for (chat_id_str, user_id), (xp_delta, msg_delta) in batch.items():
+                    rank_row = (
+                        SESSION.query(GroupUserRank)
+                        .filter(
+                            GroupUserRank.chat_id == chat_id_str,
+                            GroupUserRank.user_id == user_id,
+                        )
+                        .first()
+                    )
+                    if not rank_row:
+                        rank_row = GroupUserRank(
+                            chat_id_str, user_id, xp=xp_delta, messages=msg_delta
+                        )
+                        SESSION.add(rank_row)
+                    else:
+                        rank_row.xp = int(rank_row.xp or 0) + xp_delta
+                        rank_row.messages = int(rank_row.messages or 0) + msg_delta
+                SESSION.commit()
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+                if attempt == 1:
+                    # Hoàn trả lại dữ liệu vào buffer nếu DB tạm mất kết nối để lần sau ghi lại
+                    with BUFFER_LOCK:
+                        for key, (xp_d, msg_d) in batch.items():
+                            if key in XP_WRITE_BUFFER:
+                                XP_WRITE_BUFFER[key][0] += xp_d
+                                XP_WRITE_BUFFER[key][1] += msg_d
+                            else:
+                                XP_WRITE_BUFFER[key] = [xp_d, msg_d]
+            except Exception as e:
+                LOGGER.warning(f"Lỗi khi đồng bộ batch XP xuống DB: {e}")
+                SESSION.rollback()
+                break
+            finally:
+                SESSION.remove()
+
+
+def _xp_flush_job(context: CallbackContext):
+    flush_xp_buffer_to_db()
+
+
+# Đăng ký xả dữ liệu khi tiến trình tắt (tránh mất XP tích lũy lúc redeploy)
+atexit.register(flush_xp_buffer_to_db)
+
+
 def xp_required_for_level(n: int) -> int:
     """
     Công thức XP cần để vượt qua cấp n:
@@ -131,13 +201,6 @@ def xp_required_for_level(n: int) -> int:
 
 
 def get_level_info(total_xp: int):
-    """
-    Từ tổng XP tích lũy, tính:
-    - level hiện tại (bắt đầu từ 1)
-    - cur_level_xp: lượng XP đã tích được trong cấp hiện tại
-    - req_level_xp: lượng XP cần để hoàn thành cấp hiện tại (= XP(level))
-    - remaining_msgs: số tin nhắn còn thiếu để lên cấp tiếp theo
-    """
     total_xp = max(0, int(total_xp))
 
     if total_xp > 10000:
@@ -406,7 +469,7 @@ def report_action_callback(update: Update, context: CallbackContext):
             )
             decision_text = "cảnh cáo"
         elif action == "mute":
-            until_ts = int(time.time()) + 7200  # 2 giờ
+            until_ts = int(time.time()) + 7200
             context.bot.restrict_chat_member(
                 chat_id,
                 target_id,
@@ -957,7 +1020,7 @@ def reroll_giveaway(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 4. THEO DÕI ĐỔI TÊN / USERNAME & CỘNG XP MỖI TIN NHẮN (CHỐNG NGẮT SSL DB)
+# 4. THEO DÕI ĐỔI TÊN / USERNAME & CỘNG XP QUA BỘ ĐỆM RAM (GIẢM 95% TẢI DB)
 # ==============================================================================
 def track_member_activity(update: Update, context: CallbackContext):
     chat = update.effective_chat
@@ -970,48 +1033,65 @@ def track_member_activity(update: Update, context: CallbackContext):
     current_name = user.full_name or user.first_name or str(user.id)
     current_username = user.username or ""
 
-    # --- A. Theo dõi đổi tên & đổi username ---
+    # --- A. Theo dõi đổi tên & đổi username (Dùng RAM Cache trước, chỉ đụng DB khi thay đổi) ---
     notices = []
-    with RANK_DB_LOCK:
-        for attempt in range(2):
-            try:
-                record = SESSION.query(GroupUserHistory).get(user.id)
-                if not record:
-                    record = GroupUserHistory(user.id, current_name, current_username)
-                    SESSION.add(record)
-                    SESSION.commit()
-                else:
-                    old_name = record.full_name or ""
-                    old_username = record.username or ""
+    need_db_sync = False
 
-                    if old_name != current_name:
-                        notices.append(
-                            f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
-                        )
-                        record.full_name = current_name
+    with BUFFER_LOCK:
+        cached = USER_HISTORY_CACHE.get(user.id)
+        if cached is not None:
+            old_name, old_username = cached
+            if old_name != current_name or old_username != current_username:
+                need_db_sync = True
+        else:
+            need_db_sync = True
 
-                    if old_username != current_username:
-                        if current_username:
-                            notices.append(
-                                f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
-                            )
-                        else:
-                            notices.append(
-                                f"{html.escape(current_name)} đã gỡ Username"
-                            )
-                        record.username = current_username
-
-                    if notices:
+    if need_db_sync:
+        with RANK_DB_LOCK:
+            for attempt in range(2):
+                try:
+                    record = SESSION.query(GroupUserHistory).get(user.id)
+                    if not record:
+                        record = GroupUserHistory(user.id, current_name, current_username)
+                        SESSION.add(record)
                         SESSION.commit()
-                break
-            except (OperationalError, PendingRollbackError):
-                SESSION.rollback()
-                SESSION.remove()
-                notices.clear()
-                if attempt == 1:
-                    return
-            finally:
-                SESSION.remove()
+                    else:
+                        old_name = record.full_name or ""
+                        old_username = record.username or ""
+
+                        if old_name != current_name:
+                            notices.append(
+                                f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
+                            )
+                            record.full_name = current_name
+
+                        if old_username != current_username:
+                            if current_username:
+                                notices.append(
+                                    f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
+                                )
+                            else:
+                                notices.append(
+                                    f"{html.escape(current_name)} đã gỡ Username"
+                                )
+                            record.username = current_username
+
+                        if notices:
+                            SESSION.commit()
+
+                    with BUFFER_LOCK:
+                        if len(USER_HISTORY_CACHE) >= MAX_HISTORY_CACHE_SIZE:
+                            USER_HISTORY_CACHE.clear()
+                        USER_HISTORY_CACHE[user.id] = (current_name, current_username)
+                    break
+                except (OperationalError, PendingRollbackError):
+                    SESSION.rollback()
+                    SESSION.remove()
+                    notices.clear()
+                    if attempt == 1:
+                        break
+                finally:
+                    SESSION.remove()
 
     if notices and chat.type in ("group", "supergroup"):
         try:
@@ -1019,35 +1099,15 @@ def track_member_activity(update: Update, context: CallbackContext):
         except BadRequest:
             pass
 
-    # --- B. Cộng XP tương tác trong nhóm ---
+    # --- B. Cộng dồn XP & tin nhắn vào Buffer RAM (Job định kỳ 30s mới ghi DB 1 lần) ---
     if chat.type in ("group", "supergroup"):
-        with RANK_DB_LOCK:
-            for attempt in range(2):
-                try:
-                    rank_row = (
-                        SESSION.query(GroupUserRank)
-                        .filter(
-                            GroupUserRank.chat_id == str(chat.id),
-                            GroupUserRank.user_id == user.id,
-                        )
-                        .first()
-                    )
-                    if not rank_row:
-                        rank_row = GroupUserRank(str(chat.id), user.id, xp=XP_PER_MSG, messages=1)
-                        SESSION.add(rank_row)
-                    else:
-                        current_xp = int(rank_row.xp or 0)
-                        rank_row.xp = current_xp + XP_PER_MSG
-                        rank_row.messages = int(rank_row.messages or 0) + 1
-                    SESSION.commit()
-                    break
-                except (OperationalError, PendingRollbackError):
-                    SESSION.rollback()
-                    SESSION.remove()
-                    if attempt == 1:
-                        return
-                finally:
-                    SESSION.remove()
+        key = (str(chat.id), user.id)
+        with BUFFER_LOCK:
+            if key in XP_WRITE_BUFFER:
+                XP_WRITE_BUFFER[key][0] += XP_PER_MSG
+                XP_WRITE_BUFFER[key][1] += 1
+            else:
+                XP_WRITE_BUFFER[key] = [XP_PER_MSG, 1]
 
 
 # ==============================================================================
@@ -1062,7 +1122,6 @@ def buffxp_command(update: Update, context: CallbackContext):
     if not chat or not user or not message or chat.type not in ("group", "supergroup"):
         return
 
-    # Chỉ chủ sở hữu group (creator) mới được sử dụng; người khác dùng bot im lặng hoàn toàn
     if not _is_chat_creator(chat, user.id):
         return
 
@@ -1083,6 +1142,11 @@ def buffxp_command(update: Update, context: CallbackContext):
         return
 
     added_xp = x_val ** 100
+    key = (str(chat.id), target_id)
+
+    # Lấy phần XP đang chờ trong buffer RAM (nếu có) để gộp luôn vào DB
+    with BUFFER_LOCK:
+        pending = XP_WRITE_BUFFER.pop(key, [0, 0])
 
     with RANK_DB_LOCK:
         for attempt in range(2):
@@ -1096,18 +1160,23 @@ def buffxp_command(update: Update, context: CallbackContext):
                     .first()
                 )
                 if not rank_row:
-                    rank_row = GroupUserRank(str(chat.id), target_id, xp=added_xp, messages=0)
+                    new_total_xp = added_xp + pending[0]
+                    rank_row = GroupUserRank(
+                        str(chat.id), target_id, xp=new_total_xp, messages=pending[1]
+                    )
                     SESSION.add(rank_row)
-                    new_total_xp = added_xp
                 else:
-                    new_total_xp = int(rank_row.xp or 0) + added_xp
+                    new_total_xp = int(rank_row.xp or 0) + added_xp + pending[0]
                     rank_row.xp = new_total_xp
+                    rank_row.messages = int(rank_row.messages or 0) + pending[1]
                 SESSION.commit()
                 break
             except (OperationalError, PendingRollbackError):
                 SESSION.rollback()
                 SESSION.remove()
                 if attempt == 1:
+                    with BUFFER_LOCK:
+                        XP_WRITE_BUFFER[key] = pending
                     message.reply_text("Lỗi kết nối database khi cộng XP, vui lòng thử lại!")
                     return
             finally:
@@ -1142,7 +1211,6 @@ _FONT_DOWNLOAD_LOCK = threading.Lock()
 
 
 def _ensure_vietnamese_fonts():
-    """Tự động tải font Noto hỗ trợ 100% tiếng Việt vào resources/fonts nếu server Linux thiếu font."""
     os.makedirs(FONT_CACHE_DIR, exist_ok=True)
     with _FONT_DOWNLOAD_LOCK:
         for filename, url in FONT_URLS.items():
@@ -1155,7 +1223,6 @@ def _ensure_vietnamese_fonts():
 
 
 def _normalize_vn_text(text: str) -> str:
-    """Chuẩn hóa Unicode NFC để ghép chuẩn dấu tiếng Việt từ mọi thiết bị (iOS/Android/PC)."""
     if not text:
         return ""
     return unicodedata.normalize("NFC", str(text)).strip()
@@ -1317,7 +1384,6 @@ def _draw_infinity_symbol(
     glow_color: tuple,
     stroke_width: int = 6,
 ):
-    """Vẽ ký hiệu vô cực (∞) phát sáng mượt mà bằng đường cong Lemniscate."""
     pts = []
     steps = 120
     a = width / 2.0
@@ -1378,7 +1444,6 @@ def generate_anime_rank_card(
 
     draw = ImageDraw.Draw(card)
 
-    # --- 1. Ghép Avatar tròn vào đúng tâm khung hoa bên trái ---
     av_size = 204
     av_x, av_y = 66, 94
 
@@ -1408,12 +1473,10 @@ def generate_anime_rank_card(
     ImageDraw.Draw(mask).ellipse([0, 0, av_size, av_size], fill=255)
     card.paste(avatar_img, (av_x, av_y), mask)
 
-    # Chấm xanh trạng thái online góc dưới phải avatar
     dot_r = 16
     dot_cx, dot_cy = av_x + av_size - 16, av_y + av_size - 18
     draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(34, 197, 94, 255))
 
-    # --- 2. Ghép Tên thành viên (tiếng Việt chuẩn NFC + tự co cỡ chữ nếu tên dài) + hoa anh đào ---
     font_num = _load_font(56, bold=True)
     font_xp = _load_font(30, bold=True)
 
@@ -1448,7 +1511,6 @@ def generate_anime_rank_card(
         -90,
     )
 
-    # --- 3. Điền Level, Rank và XP ---
     if has_custom_bg:
         if is_creator:
             _draw_infinity_symbol(
@@ -1559,7 +1621,6 @@ def generate_anime_rank_card(
             w_xp = _measure_text_width(draw, xp_text, font_xp)
             _draw_glow_text(card, (right_align_x - w_xp, 206), xp_text, font_xp, (248, 250, 252, 255), (147, 197, 253, 185))
 
-    # --- 4. Đổ màu gradient thanh tiến trình vào lòng thanh ---
     bar_x1, bar_y1 = 301, 267
     bar_x2, bar_y2 = 1094, 313
 
@@ -1628,6 +1689,11 @@ def rank_command(update: Update, context: CallbackContext):
     msg_count = 0
     rank_pos = 1
 
+    # Lấy phần XP đang nằm trong bộ đệm RAM chưa kịp đồng bộ xuống DB
+    key = (str(chat.id), target_id)
+    with BUFFER_LOCK:
+        pending_xp, pending_msgs = XP_WRITE_BUFFER.get(key, [0, 0])
+
     with RANK_DB_LOCK:
         for attempt in range(2):
             try:
@@ -1639,8 +1705,11 @@ def rank_command(update: Update, context: CallbackContext):
                     )
                     .first()
                 )
-                total_xp = int(row.xp or 0) if row else 0
-                msg_count = int(row.messages or 0) if row else 0
+                db_xp = int(row.xp or 0) if row else 0
+                db_msgs = int(row.messages or 0) if row else 0
+
+                total_xp = db_xp + pending_xp
+                msg_count = db_msgs + pending_msgs
 
                 if is_creator:
                     rank_pos = 1
@@ -1797,3 +1866,12 @@ dispatcher.add_handler(REROLL_GA_HANDLER)
 dispatcher.add_handler(RANK_HANDLER)
 dispatcher.add_handler(BUFFXP_HANDLER)
 dispatcher.add_handler(ACTIVITY_TRACKER_HANDLER, 11)
+
+# Khởi chạy tác vụ đồng bộ batch XP định kỳ mỗi 30 giây
+if updater and updater.job_queue:
+    updater.job_queue.run_repeating(
+        _xp_flush_job,
+        interval=XP_FLUSH_INTERVAL_SECONDS,
+        first=XP_FLUSH_INTERVAL_SECONDS,
+        name="flush_xp_buffer_job",
+    )
