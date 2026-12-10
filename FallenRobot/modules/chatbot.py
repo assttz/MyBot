@@ -41,7 +41,6 @@ BACKUP_OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 BACKUP_CLOUDFLARE_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
 CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 
-# Các model đa ngôn ngữ hỗ trợ tiếng Việt tốt trên OpenRouter & Cloudflare
 OPENROUTER_VIETNAMESE_MODELS = [
     "google/gemma-4-31b-it:free",
     "qwen/qwen3.8-27b:free",
@@ -73,14 +72,49 @@ MAX_HISTORY_MESSAGES = 18
 CHAT_HISTORIES: Dict[int, Deque[dict]] = {}
 HISTORY_LOCK = threading.RLock()
 
+# Chống spam gọi AI: tối đa 1 lượt / 6 giây / người và 12 lượt / phút / nhóm
+_AI_RATE_LOCK = threading.Lock()
+AI_USER_LAST_CALL: Dict[Tuple[int, int], float] = {}
+AI_CHAT_CALL_TIMESTAMPS: Dict[int, Deque[float]] = {}
+AI_USER_COOLDOWN_SEC = 6.0
+AI_CHAT_MAX_PER_MIN = 12
+
 # Bộ đếm luân phiên cho key chính và key phụ
 TURN_LOCK = threading.Lock()
 PRIMARY_TURN_COUNTER = 0
 BACKUP_TURN_COUNTER = 0
 
-# Trạng thái cảnh báo chuyển sang API phụ (tránh spam tin nhắn liên tục tới Admin)
 USING_BACKUP_MODE = False
 LAST_ADMIN_NOTIFY_TS = 0.0
+
+
+def _check_ai_rate_limit(chat_id: int, user_id: int) -> bool:
+    """Trả về True nếu hợp lệ, False nếu đang spam quá nhanh."""
+    now = time.time()
+    user_key = (chat_id, user_id)
+
+    with _AI_RATE_LOCK:
+        last_u = AI_USER_LAST_CALL.get(user_key, 0.0)
+        if (now - last_u) < AI_USER_COOLDOWN_SEC:
+            return False
+
+        dq = AI_CHAT_CALL_TIMESTAMPS.get(chat_id)
+        if dq is None:
+            dq = deque()
+            AI_CHAT_CALL_TIMESTAMPS[chat_id] = dq
+
+        while dq and (now - dq[0]) > 60.0:
+            dq.popleft()
+
+        if len(dq) >= AI_CHAT_MAX_PER_MIN:
+            return False
+
+        if len(AI_USER_LAST_CALL) > 10000:
+            AI_USER_LAST_CALL.clear()
+
+        AI_USER_LAST_CALL[user_key] = now
+        dq.append(now)
+        return True
 
 
 def _get_next_primary_provider() -> str:
@@ -101,7 +135,6 @@ def _get_next_backup_provider() -> str:
 
 def _format_thu_reply(raw_text: str) -> str:
     cleaned = (raw_text or "").strip()
-    # Loại bỏ nếu model tự sinh trùng tiền tố [From Thư]
     cleaned = re.sub(r"^\s*\[from\s+thư\]\s*:?\s*", "", cleaned, flags=re.IGNORECASE).strip()
     return f"{BOT_REPLY_PREFIX} {cleaned}"
 
@@ -110,7 +143,6 @@ def _get_history(chat_id: int) -> List[dict]:
     with HISTORY_LOCK:
         if chat_id not in CHAT_HISTORIES:
             CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
-        # Chỉ giữ lại tin nhắn của user và tin nhắn của Thư bắt đầu bằng [From Thư]
         valid_history = []
         for item in CHAT_HISTORIES[chat_id]:
             role = item.get("role")
@@ -125,7 +157,6 @@ def _get_history(chat_id: int) -> List[dict]:
 def _append_history(chat_id: int, role: str, content: str):
     if not content:
         return
-    # Tuyệt đối không lưu tin nhắn bot nếu không bắt đầu bằng [From Thư]
     if role == "assistant" and not content.startswith(BOT_REPLY_PREFIX):
         return
     if role not in ("user", "assistant"):
@@ -313,9 +344,6 @@ def _call_cloudflare(history: List[dict]) -> Optional[str]:
 
 
 def _notify_admins_backup_switched(bot, chat_id: int):
-    """
-    Gửi thông báo vào chat riêng của các Admin khi cả 2 API Key chính chạm limit.
-    """
     global USING_BACKUP_MODE, LAST_ADMIN_NOTIFY_TS
     now = time.time()
 
@@ -355,8 +383,6 @@ def _generate_ai_reply(
 ) -> Optional[str]:
     global USING_BACKUP_MODE
 
-    # Nếu người dùng reply một tin nhắn [From Thư] cũ chưa có trong RAM (ví dụ sau khi restart),
-    # bổ sung ngữ cảnh tin nhắn [From Thư] đó trước tin nhắn của người dùng
     if replied_thu_msg and replied_thu_msg.startswith(BOT_REPLY_PREFIX):
         current_hist = _get_history(chat_id)
         if not any(
@@ -369,7 +395,6 @@ def _generate_ai_reply(
     _append_history(chat_id, "user", formatted_user_msg)
     history = _get_history(chat_id)
 
-    # 1. Luân phiên 2 API Key chính (Gemini & Groq)
     primary = _get_next_primary_provider()
     if primary == "gemini":
         raw_reply, gem_limited = _call_gemini(history, PRIMARY_GEMINI_KEY)
@@ -398,7 +423,6 @@ def _generate_ai_reply(
             _append_history(chat_id, "assistant", final_reply)
             return final_reply
 
-    # 2. Cả 2 API Key chính đều chạm limit / lỗi -> thông báo Admin & luân phiên OpenRouter / Cloudflare
     if gem_limited or groq_limited:
         _notify_admins_backup_switched(bot, chat_id)
 
@@ -497,16 +521,13 @@ def _should_trigger_chatbot(context: CallbackContext, message) -> bool:
     if not text:
         return False
 
-    # 1. Nhắc đến từ "Thư" (không phân biệt hoa thường)
     if re.search(r"(?:^|\W)thư(?:$|\W)", text, flags=re.IGNORECASE):
         return True
 
-    # 2. Tag @username của bot
     bot_uname = (BOT_USERNAME or context.bot.username or "").lstrip("@").lower()
     if bot_uname and f"@{bot_uname}" in text.lower():
         return True
 
-    # 3. Reply tin nhắn của Thư (tin nhắn của bot bắt đầu bằng [From Thư])
     reply_msg = message.reply_to_message
     if reply_msg and reply_msg.from_user:
         bot_id = BOT_ID or context.bot.id
@@ -522,7 +543,6 @@ def chatbot(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
 
-    # Bỏ qua toàn bộ tin nhắn từ bot (không lưu vào lịch sử chatbot)
     if not message or not chat or not user or user.is_bot:
         return
 
@@ -531,6 +551,10 @@ def chatbot(update: Update, context: CallbackContext):
 
     if message.text and not message.document:
         if not _should_trigger_chatbot(context, message):
+            return
+
+        # Bỏ qua nhẹ nhàng nếu spam gọi AI quá dồn dập
+        if not _check_ai_rate_limit(chat.id, user.id):
             return
 
         context.bot.send_chat_action(chat.id, action="typing")
