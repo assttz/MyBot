@@ -28,9 +28,12 @@ from telegram.utils.helpers import escape_markdown
 import FallenRobot.modules.sql.users_sql as sql
 from FallenRobot import (
     BOT_NAME,
+    BOT_USERNAME,
     LOGGER,
     OWNER_ID,
+    START_IMG,
     SUPPORT_CHAT,
+    TOKEN,
     StartTime,
     dispatcher,
     updater,
