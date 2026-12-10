@@ -1,5 +1,8 @@
+import threading
+import time
 from io import BytesIO
 from time import sleep
+from typing import Dict, Tuple
 
 from telegram import TelegramError, Update
 from telegram.error import BadRequest
@@ -15,9 +18,21 @@ CHAT_GROUP = 5
 if int(OWNER_ID) not in DEV_USERS:
     DEV_USERS.append(int(OWNER_ID))
 
+# ==============================================================================
+# BỘ ĐỆM RAM TỐI ƯU HÓA API & DATABASE CHO USERS / CHATS
+# ==============================================================================
+_USERS_CACHE_LOCK = threading.Lock()
+# {chat_id: last_checked_timestamp} - Chỉ kiểm tra quyền gửi tin của bot mỗi 5 phút/nhóm
+CHAT_CHECKER_CACHE: Dict[int, float] = {}
+CHAT_CHECKER_TTL = 300.0
+
+# {(user_id, chat_id): (username, chat_title, timestamp)} - Tránh ghi DB trùng lặp liên tục
+USER_LOG_CACHE: Dict[Tuple[int, int], Tuple[str, str, float]] = {}
+USER_LOG_TTL = 600.0
+MAX_USER_LOG_CACHE = 25000
+
 
 def get_user_id(username):
-    # Đảm bảo username hợp lệ
     if not username or len(username) <= 5:
         return None
 
@@ -103,6 +118,21 @@ def broadcast(update: Update, context: CallbackContext):
         )
 
 
+def _should_log_user(user_id: int, chat_id: int, username: str, chat_title: str) -> bool:
+    now = time.time()
+    key = (user_id, chat_id)
+    uname = username or ""
+    ctitle = chat_title or ""
+    with _USERS_CACHE_LOCK:
+        cached = USER_LOG_CACHE.get(key)
+        if cached and cached[0] == uname and cached[1] == ctitle and (now - cached[2]) < USER_LOG_TTL:
+            return False
+        if len(USER_LOG_CACHE) >= MAX_USER_LOG_CACHE:
+            USER_LOG_CACHE.clear()
+        USER_LOG_CACHE[key] = (uname, ctitle, now)
+        return True
+
+
 def log_user(update: Update, context: CallbackContext):
     chat = update.effective_chat
     msg = update.effective_message
@@ -110,19 +140,19 @@ def log_user(update: Update, context: CallbackContext):
     if not chat or not msg:
         return
 
-    if msg.from_user:
-        sql.update_user(msg.from_user.id, msg.from_user.username, chat.id, chat.title)
+    if msg.from_user and not msg.from_user.is_bot:
+        if _should_log_user(msg.from_user.id, chat.id, msg.from_user.username, chat.title):
+            sql.update_user(msg.from_user.id, msg.from_user.username, chat.id, chat.title)
 
-    if msg.reply_to_message and msg.reply_to_message.from_user:
-        sql.update_user(
-            msg.reply_to_message.from_user.id,
-            msg.reply_to_message.from_user.username,
-            chat.id,
-            chat.title,
-        )
+    if msg.reply_to_message and msg.reply_to_message.from_user and not msg.reply_to_message.from_user.is_bot:
+        rep_u = msg.reply_to_message.from_user
+        if _should_log_user(rep_u.id, chat.id, rep_u.username, chat.title):
+            sql.update_user(rep_u.id, rep_u.username, chat.id, chat.title)
 
-    if msg.forward_from:
-        sql.update_user(msg.forward_from.id, msg.forward_from.username)
+    if msg.forward_from and not msg.forward_from.is_bot:
+        fwd_u = msg.forward_from
+        if _should_log_user(fwd_u.id, 0, fwd_u.username, ""):
+            sql.update_user(fwd_u.id, fwd_u.username)
 
 
 @sudo_plus
@@ -156,8 +186,18 @@ def chat_checker(update: Update, context: CallbackContext):
     chat = update.effective_chat
     if not chat:
         return
+
+    now = time.time()
+    with _USERS_CACHE_LOCK:
+        last_checked = CHAT_CHECKER_CACHE.get(chat.id, 0.0)
+        if (now - last_checked) < CHAT_CHECKER_TTL:
+            return
+        CHAT_CHECKER_CACHE[chat.id] = now
+
     try:
         if chat.get_member(bot.id).can_send_messages is False:
+            with _USERS_CACHE_LOCK:
+                CHAT_CHECKER_CACHE.pop(chat.id, None)
             bot.leave_chat(chat.id)
     except TelegramError:
         pass
