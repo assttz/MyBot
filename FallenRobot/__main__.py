@@ -92,7 +92,7 @@ buttons = [
 ]
 
 HELP_STRINGS = f"""
-*» Các tính năng nổi bật của {BOT_NAME}*
+*» Các tính năng của {BOT_NAME}*
 
 ➲ /start : Khởi động bot.
 ➲ /help  : Xem danh sách các lệnh hiện có (chỉ hoạt động trong tin nhắn riêng)."""
@@ -149,6 +149,7 @@ CUSTOM_MOD_NAMES = {
     "approve": "Whitelist",
     "blacklist": "Blacklist",
     "bans": "Bans",
+    "chatbot": "Chatbot",
     "connection": "Connect",
     "disable": "Disable",
     "cust_filters": "Filters",
@@ -264,7 +265,7 @@ def start(update: Update, context: CallbackContext):
             )
     else:
         update.effective_message.reply_text(
-            f"Đang làm việc liên tục {uptime}",
+            f"Đã bị bóc lột {uptime}",
             parse_mode=ParseMode.HTML,
         )
 
@@ -731,7 +732,6 @@ def track_admin_commands(update: Update, context: CallbackContext):
     if len(text) < 2 or not text.startswith(("/", "!")):
         return
 
-    # Chỉ áp dụng cho Admin (và kênh ẩn danh đại diện nhóm 1087968824)
     if user.id != 1087968824 and not is_user_admin(chat, user.id):
         return
 
@@ -750,7 +750,7 @@ def track_admin_commands(update: Update, context: CallbackContext):
     ADMIN_LAST_CMD[key] = (msg.message_id, now)
 
 
-# Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (kể cả reply_text)
+# Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (trừ tin nhắn có skip_cleanup=True)
 LAST_BOT_MSG = {}
 
 _orig_bot_send_message = Bot.send_message
@@ -775,37 +775,47 @@ def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
 
 
 def _wrapped_bot_send_message(self, *args, **kwargs):
+    skip_cleanup = kwargs.pop("skip_cleanup", False)
     sent = _orig_bot_send_message(self, *args, **kwargs)
-    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(self, chat_id, sent)
+    if not skip_cleanup:
+        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+        _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_photo(self, *args, **kwargs):
+    skip_cleanup = kwargs.pop("skip_cleanup", False)
     sent = _orig_bot_send_photo(self, *args, **kwargs)
-    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(self, chat_id, sent)
+    if not skip_cleanup:
+        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+        _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_video(self, *args, **kwargs):
+    skip_cleanup = kwargs.pop("skip_cleanup", False)
     sent = _orig_bot_send_video(self, *args, **kwargs)
-    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(self, chat_id, sent)
+    if not skip_cleanup:
+        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+        _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_animation(self, *args, **kwargs):
+    skip_cleanup = kwargs.pop("skip_cleanup", False)
     sent = _orig_bot_send_animation(self, *args, **kwargs)
-    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(self, chat_id, sent)
+    if not skip_cleanup:
+        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+        _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_document(self, *args, **kwargs):
+    skip_cleanup = kwargs.pop("skip_cleanup", False)
     sent = _orig_bot_send_document(self, *args, **kwargs)
-    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(self, chat_id, sent)
+    if not skip_cleanup:
+        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+        _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
