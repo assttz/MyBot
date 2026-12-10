@@ -48,7 +48,7 @@ from FallenRobot.modules.helper_funcs.string_handling import (
 from FallenRobot.modules.log_channel import loggable
 from FallenRobot.modules.sql.global_bans_sql import is_user_gbanned
 
-CUSTOM_DEFAULT_WELCOME = "Chào mừng bạn đến với nơi tiệp cận trái tim của cô ấy!"
+CUSTOM_DEFAULT_WELCOME = "Chào mừng bạn đến với nơi tiệm cận trái tim của cô ấy!"
 
 VALID_WELCOME_FORMATTERS = [
     "first",
