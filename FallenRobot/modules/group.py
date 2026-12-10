@@ -1,11 +1,17 @@
 import datetime
 import html
+import math
+import os
 import random
 import re
+import threading
 import time
+from io import BytesIO
 from typing import Dict, List, Optional
 
 import pytz
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from sqlalchemy import BigInteger, Column, Integer, String
 from telegram import (
     ChatPermissions,
     InlineKeyboardButton,
@@ -14,7 +20,13 @@ from telegram import (
     Update,
 )
 from telegram.error import BadRequest
-from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler, Filters
+from telegram.ext import (
+    CallbackContext,
+    CallbackQueryHandler,
+    CommandHandler,
+    Filters,
+    MessageHandler,
+)
 from telegram.utils.helpers import mention_html
 
 from FallenRobot import LOGGER, dispatcher
@@ -24,6 +36,8 @@ from FallenRobot.modules.helper_funcs.chat_status import (
     user_admin,
 )
 from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
+from FallenRobot.modules.sql import BASE, SESSION
+from FallenRobot.modules.sql.approve_sql import is_approved
 from FallenRobot.modules.warns import warn
 
 VN_TZ = pytz.timezone("Asia/Ho_Chi_Minh")
@@ -33,6 +47,84 @@ ACTIVE_GIVEAWAYS: Dict[str, dict] = {}
 FINISHED_GIVEAWAYS: Dict[int, dict] = {}
 
 
+# ==============================================================================
+# CƠ SỞ DỮ LIỆU POSTGRESQL (LỊCH SỬ TÊN/USERNAME & CẤP ĐỘ XP)
+# ==============================================================================
+class GroupUserHistory(BASE):
+    __tablename__ = "group_user_name_history"
+
+    user_id = Column(BigInteger, primary_key=True)
+    full_name = Column(String)
+    username = Column(String)
+
+    def __init__(self, user_id, full_name, username):
+        self.user_id = user_id
+        self.full_name = full_name
+        self.username = username
+
+
+class GroupUserRank(BASE):
+    __tablename__ = "group_user_ranks"
+
+    chat_id = Column(String(20), primary_key=True)
+    user_id = Column(BigInteger, primary_key=True)
+    xp = Column(Integer, default=0)
+    messages = Column(Integer, default=0)
+
+    def __init__(self, chat_id, user_id, xp=0, messages=0):
+        self.chat_id = str(chat_id)
+        self.user_id = user_id
+        self.xp = xp
+        self.messages = messages
+
+
+GroupUserHistory.__table__.create(checkfirst=True)
+GroupUserRank.__table__.create(checkfirst=True)
+
+RANK_DB_LOCK = threading.RLock()
+XP_PER_MSG = 15
+XP_PER_LEVEL = 6095
+
+CULTIVATION_REALMS = [
+    "Phàm Nhân",       # Lv 1 - 10
+    "Bàn Huyết",       # Lv 11 - 20
+    "Động Thiên",      # Lv 21 - 30
+    "Hóa Linh",        # Lv 31 - 40
+    "Minh Văn",        # Lv 41 - 50
+    "Liệt Trận",       # Lv 51 - 60
+    "Tôn Giả",         # Lv 61 - 70
+    "Thần Hỏa",        # Lv 71 - 80
+    "Chân Nhất",       # Lv 81 - 90
+    "Thánh Tế",        # Lv 91 - 100
+    "Thiên Thần",      # Lv 101 - 110
+    "Hư Đạo",          # Lv 111 - 120
+    "Trảm Ngã",        # Lv 121 - 130
+    "Độn Nhất",        # Lv 131 - 140
+    "Chí Tôn",         # Lv 141 - 150
+    "Chân Tiên",       # Lv 151 - 160
+    "Tiên Vương",      # Lv 161 - 170
+    "Chuẩn Tiên Đế",   # Lv 171 - 180
+    "Tiên Đế",         # Lv 181+
+]
+
+
+def get_level_info(xp: int):
+    level = (xp // XP_PER_LEVEL) + 1
+    next_level_xp = level * XP_PER_LEVEL
+    prev_level_xp = (level - 1) * XP_PER_LEVEL
+    remaining_xp = max(0, next_level_xp - xp)
+    remaining_msgs = (remaining_xp + XP_PER_MSG - 1) // XP_PER_MSG
+    return level, prev_level_xp, next_level_xp, remaining_msgs
+
+
+def get_cultivation_realm(level: int) -> str:
+    idx = min((max(1, level) - 1) // 10, len(CULTIVATION_REALMS) - 1)
+    return CULTIVATION_REALMS[idx]
+
+
+# ==============================================================================
+# HÀM TIỆN ÍCH CHUNG
+# ==============================================================================
 def parse_giveaway_endtime(time_str: str) -> Optional[datetime.datetime]:
     """
     Hỗ trợ:
@@ -43,7 +135,6 @@ def parse_giveaway_endtime(time_str: str) -> Optional[datetime.datetime]:
     now = datetime.datetime.now(VN_TZ)
     raw = time_str.strip()
 
-    # Kiểm tra dạng khoảng thời gian (giống /mute)
     if raw.endswith("M") and raw[:-1].isdigit():
         num = int(raw[:-1])
         unit = "mo"
@@ -69,7 +160,6 @@ def parse_giveaway_endtime(time_str: str) -> Optional[datetime.datetime]:
         }
         return now + datetime.timedelta(seconds=num * multipliers[unit])
 
-    # Kiểm tra dạng HH:MM DD/MM(/YYYY)
     match_date = re.fullmatch(
         r"(\d{1,2}):(\d{2})\s+(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", raw
     )
@@ -93,7 +183,6 @@ def parse_giveaway_endtime(time_str: str) -> Optional[datetime.datetime]:
         except ValueError:
             return None
 
-    # Kiểm tra dạng HH:MM
     match_time = re.fullmatch(r"(\d{1,2}):(\d{2})", raw)
     if match_time:
         hour = int(match_time.group(1))
@@ -325,7 +414,7 @@ def set_member_tag(update: Update, context: CallbackContext):
         message.reply_text("Vui lòng nhập nội dung tag muốn đặt cho thành viên này.")
         return
 
-    tag_clean = tag_text.strip()[:16]  # Giới hạn tối đa 16 ký tự của Telegram
+    tag_clean = tag_text.strip()[:16]
 
     try:
         member = chat.get_member(user_id)
@@ -416,7 +505,6 @@ def finish_giveaway(bot, ga_id: str, is_reroll: bool = False):
     prize = html.escape(ga["prize"])
     host_display = html.escape(ga["host_display"])
 
-    # Gỡ nút tham gia ở tin nhắn gốc
     try:
         bot.edit_message_text(
             chat_id=ga["target_chat_id"],
@@ -490,7 +578,6 @@ def start_giveaway(update: Update, context: CallbackContext):
 
     rest = parts_cmd[1].strip()
 
-    # Trường hợp 1: Gọi trong chat riêng -> tham số đầu phải là @tenkenh hoặc ID kênh
     if chat.type == "private":
         tokens = rest.split(None, 1)
         if len(tokens) < 2:
@@ -508,7 +595,6 @@ def start_giveaway(update: Update, context: CallbackContext):
             return
         target_chat_id = target_chat.id
     else:
-        # Trường hợp 2: Gọi trong nhóm -> kiểm tra Admin nhóm
         if not is_user_admin(chat, user.id):
             message.reply_text("Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày")
             try:
@@ -518,7 +604,6 @@ def start_giveaway(update: Update, context: CallbackContext):
             return
         target_chat_id = chat.id
 
-    # Tách thời gian (hỗ trợ cả dạng 1 từ như "20:00", "2h" và dạng 2 từ như "20:00 09/11")
     match_two_word_time = re.match(
         r"^(\d{1,2}:\d{2}\s+\d{1,2}/\d{1,2}(?:/\d{2,4})?)\s+(\d+)\s+(.+)$",
         rest,
@@ -642,7 +727,6 @@ def giveaway_join_callback(update: Update, context: CallbackContext):
 
 
 def _get_target_chat_giveaways(chat, user, args) -> Optional[int]:
-    """Xác định chat_id mục tiêu (nhóm hiện tại hoặc @channel nếu gọi từ chat riêng)."""
     if chat.type == "private":
         if not args:
             return None
@@ -817,8 +901,479 @@ def reroll_giveaway(update: Update, context: CallbackContext):
         message.reply_text("✅ Đã chọn lại danh sách người chiến thắng Giveaway!")
 
 
+# ==============================================================================
+# 4. THEO DÕI ĐỔI TÊN / USERNAME & CỘNG XP MỖI TIN NHẮN
+# ==============================================================================
+def track_member_activity(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+
+    if not chat or not user or user.is_bot or user.id == 777000:
+        return
+
+    current_name = user.full_name or user.first_name or str(user.id)
+    current_username = user.username or ""
+
+    # --- A. Theo dõi đổi tên & đổi username ---
+    notices = []
+    with RANK_DB_LOCK:
+        record = SESSION.query(GroupUserHistory).get(user.id)
+        if not record:
+            record = GroupUserHistory(user.id, current_name, current_username)
+            SESSION.add(record)
+            SESSION.commit()
+        else:
+            old_name = record.full_name or ""
+            old_username = record.username or ""
+
+            if old_name != current_name:
+                notices.append(
+                    f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
+                )
+                record.full_name = current_name
+
+            if old_username != current_username:
+                if current_username:
+                    notices.append(
+                        f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
+                    )
+                else:
+                    notices.append(
+                        f"{html.escape(current_name)} đã gỡ Username"
+                    )
+                record.username = current_username
+
+            if notices:
+                SESSION.commit()
+
+    if notices and chat.type in ("group", "supergroup"):
+        try:
+            message.reply_text("\n".join(notices), parse_mode=ParseMode.HTML)
+        except BadRequest:
+            pass
+
+    # --- B. Cộng XP tương tác trong nhóm ---
+    if chat.type in ("group", "supergroup"):
+        with RANK_DB_LOCK:
+            rank_row = (
+                SESSION.query(GroupUserRank)
+                .filter(
+                    GroupUserRank.chat_id == str(chat.id),
+                    GroupUserRank.user_id == user.id,
+                )
+                .first()
+            )
+            if not rank_row:
+                rank_row = GroupUserRank(str(chat.id), user.id, xp=XP_PER_MSG, messages=1)
+                SESSION.add(rank_row)
+            else:
+                rank_row.xp += XP_PER_MSG
+                rank_row.messages += 1
+            SESSION.commit()
+
+
+# ==============================================================================
+# 5. VẼ THẺ CẤP ĐỘ THEO MẪU ANIME XANH TÍM & LỆNH /rank (CHỈ BẢN THÂN)
+# ==============================================================================
+def _load_font(size: int, bold: bool = False, italic: bool = False):
+    if bold and italic:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
+        ]
+    elif italic:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+        ]
+    elif bold:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+    else:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+    for path in candidates:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
+
+
+def _draw_sakura_flower(draw: ImageDraw.ImageDraw, cx: int, cy: int, radius: int, color_main, color_center):
+    for i in range(5):
+        angle = math.radians(i * 72 - 90)
+        px = cx + int(math.cos(angle) * (radius * 0.55))
+        py = cy + int(math.sin(angle) * (radius * 0.55))
+        pr = int(radius * 0.45)
+        draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=color_main)
+    cr = max(3, int(radius * 0.25))
+    draw.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=color_center)
+
+
+def _draw_glow_text(base_img: Image.Image, pos: tuple, text: str, font, fill_color, glow_color):
+    glow_layer = Image.new("RGBA", base_img.size, (0, 0, 0, 0))
+    g_draw = ImageDraw.Draw(glow_layer)
+    g_draw.text(pos, text, font=font, fill=glow_color)
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
+    base_img.alpha_composite(glow_layer)
+    draw = ImageDraw.Draw(base_img)
+    draw.text(pos, text, font=font, fill=fill_color)
+
+
+def generate_anime_rank_card(
+    name: str,
+    level: int,
+    rank_pos: int,
+    xp: int,
+    prev_xp: int,
+    next_xp: int,
+    avatar_bytes: Optional[bytes] = None,
+) -> BytesIO:
+    W, H = 1200, 410
+    custom_bg_path = os.path.join("FallenRobot", "resources", "rank_bg.png")
+
+    if os.path.exists(custom_bg_path):
+        card = Image.open(custom_bg_path).convert("RGBA").resize((W, H))
+    else:
+        # Tạo nền gradient xanh tím huyền ảo giống mẫu
+        card = Image.new("RGBA", (W, H), (18, 25, 56, 255))
+        bg_draw = ImageDraw.Draw(card)
+        for y in range(H):
+            t = y / H
+            r = int(20 + 25 * t)
+            g = int(28 + 38 * t)
+            b = int(68 + 65 * t)
+            bg_draw.line([(0, y), (W, y)], fill=(r, g, b, 255))
+
+        # Các quầng sáng xanh lam & tím hoa anh đào mềm mại
+        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        gl_draw = ImageDraw.Draw(glow)
+        gl_draw.ellipse([-60, -40, 420, 420], fill=(96, 165, 250, 95))
+        gl_draw.ellipse([480, 40, 960, 390], fill=(139, 92, 246, 80))
+        gl_draw.ellipse([860, -30, 1260, 380], fill=(59, 130, 246, 105))
+        gl_draw.ellipse([220, 280, 1180, 470], fill=(147, 197, 253, 75))
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=45))
+        card.alpha_composite(glow)
+
+        # Dải lụa sóng ánh sáng phía dưới
+        ribbon = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        rb_draw = ImageDraw.Draw(ribbon)
+        rb_draw.arc([-100, 290, 1300, 520], start=185, end=355, fill=(191, 219, 254, 150), width=14)
+        rb_draw.arc([-50, 315, 1250, 540], start=185, end=355, fill=(147, 197, 253, 110), width=8)
+        ribbon = ribbon.filter(ImageFilter.GaussianBlur(radius=4))
+        card.alpha_composite(ribbon)
+
+    draw = ImageDraw.Draw(card)
+
+    # --- 1. Khung Avatar tròn bên trái + vòng hào quang phát sáng ---
+    av_size = 206
+    av_x, av_y = 64, 92
+    cx, cy = av_x + av_size // 2, av_y + av_size // 2
+
+    ring_glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    rg_draw = ImageDraw.Draw(ring_glow)
+    rg_draw.ellipse([cx - 122, cy - 122, cx + 122, cy + 122], outline=(147, 197, 253, 210), width=12)
+    rg_draw.ellipse([cx - 114, cy - 114, cx + 114, cy + 114], outline=(196, 181, 253, 230), width=6)
+    ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(radius=7))
+    card.alpha_composite(ring_glow)
+
+    draw.ellipse([cx - 112, cy - 112, cx + 112, cy + 112], outline=(224, 242, 254, 255), width=5)
+
+    avatar_img = None
+    if avatar_bytes:
+        try:
+            avatar_img = Image.open(BytesIO(avatar_bytes)).convert("RGBA").resize((av_size, av_size))
+        except Exception:
+            avatar_img = None
+
+    if not avatar_img:
+        avatar_img = Image.new("RGBA", (av_size, av_size), (79, 70, 229, 255))
+        av_draw = ImageDraw.Draw(avatar_img)
+        initial = name[0].upper() if name else "U"
+        f_init = _load_font(88, bold=True)
+        bbox = av_draw.textbbox((0, 0), initial, font=f_init)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        av_draw.text(((av_size - tw) // 2, (av_size - th) // 2 - 10), initial, fill=(255, 255, 255, 255), font=f_init)
+
+    mask = Image.new("L", (av_size, av_size), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, av_size, av_size], fill=255)
+    card.paste(avatar_img, (av_x, av_y), mask)
+
+    # Hoa anh đào trang trí quanh khung avatar
+    _draw_sakura_flower(draw, cx - 72, cy - 92, 26, (219, 234, 254, 245), (147, 197, 253, 255))
+    _draw_sakura_flower(draw, cx + 68, cy - 95, 22, (233, 213, 255, 245), (192, 132, 252, 255))
+    _draw_sakura_flower(draw, cx + 98, cy - 48, 18, (245, 208, 254, 240), (217, 70, 239, 255))
+    _draw_sakura_flower(draw, cx + 18, cy + 108, 18, (219, 234, 254, 245), (96, 165, 250, 255))
+
+    # Nơ xanh & dây xích pha lê góc dưới trái avatar
+    bow_x, bow_y = cx - 64, cy + 88
+    draw.polygon([(bow_x, bow_y), (bow_x - 36, bow_y - 20), (bow_x - 28, bow_y + 18)], fill=(59, 130, 246, 255), outline=(191, 219, 254, 255))
+    draw.polygon([(bow_x, bow_y), (bow_x + 36, bow_y - 20), (bow_x + 28, bow_y + 18)], fill=(59, 130, 246, 255), outline=(191, 219, 254, 255))
+    draw.polygon([(bow_x - 6, bow_y + 6), (bow_x - 28, bow_y + 62), (bow_x - 12, bow_y + 66)], fill=(37, 99, 235, 255))
+    draw.polygon([(bow_x + 6, bow_y + 6), (bow_x + 28, bow_y + 62), (bow_x + 12, bow_y + 66)], fill=(37, 99, 235, 255))
+    draw.ellipse([bow_x - 10, bow_y - 10, bow_x + 10, bow_y + 10], fill=(147, 197, 253, 255))
+
+    # Dây xích pha lê treo dưới khung
+    for step in range(8):
+        t = step / 7
+        px = int((bow_x + 12) + t * 115)
+        py = int((bow_y + 14) + math.sin(t * math.pi) * 28 + t * 16)
+        draw.ellipse([px - 3, py - 3, px + 3, py + 3], fill=(224, 242, 254, 245))
+    gem_x, gem_y = bow_x + 128, bow_y + 34
+    draw.polygon(
+        [(gem_x, gem_y - 18), (gem_x + 11, gem_y), (gem_x, gem_y + 18), (gem_x - 11, gem_y)],
+        fill=(191, 219, 254, 255),
+        outline=(255, 255, 255, 255),
+    )
+
+    # Chấm xanh trạng thái online góc dưới phải avatar
+    dot_r = 16
+    dot_cx, dot_cy = av_x + av_size - 16, av_y + av_size - 18
+    draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(34, 197, 94, 255))
+
+    # --- 2. Khu vực thông tin bên phải ---
+    bar_x1, bar_y1 = 300, 266
+    bar_x2, bar_y2 = 1095, 314
+
+    font_name = _load_font(54, bold=True, italic=True)
+    font_lbl = _load_font(30, bold=True)
+    font_num = _load_font(56, bold=True)
+    font_xp = _load_font(31, bold=True)
+
+    # Tên thành viên + bông hoa anh đào kế bên
+    display_name = name if len(name) <= 16 else name[:15] + "..."
+    name_x, name_y = 315, 178
+    _draw_glow_text(
+        card,
+        (name_x, name_y),
+        display_name,
+        font_name,
+        fill_color=(248, 250, 252, 255),
+        glow_color=(147, 197, 253, 180),
+    )
+    name_w = draw.textlength(display_name, font=font_name)
+    _draw_sakura_flower(
+        draw,
+        int(name_x + name_w + 26),
+        name_y + 30,
+        20,
+        (219, 234, 254, 245),
+        (147, 197, 253, 255),
+    )
+
+    # Chỉ số LVL X  RANK Y
+    right_align_x = 1005
+    rank_val_str = f"{rank_pos}"
+    rank_lbl_str = "RANK "
+    lvl_val_str = f"{level}   "
+    lvl_lbl_str = "LVL "
+
+    w_rval = draw.textlength(rank_val_str, font=font_num)
+    w_rlbl = draw.textlength(rank_lbl_str, font=font_lbl)
+    w_lval = draw.textlength(lvl_val_str, font=font_num)
+    w_llbl = draw.textlength(lvl_lbl_str, font=font_lbl)
+
+    cur_x = right_align_x - (w_llbl + w_lval + w_rlbl + w_rval)
+    top_y = 122
+
+    draw.text((cur_x, top_y + 20), lvl_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
+    cur_x += w_llbl
+    _draw_glow_text(
+        card,
+        (cur_x, top_y),
+        lvl_val_str,
+        font_num,
+        fill_color=(191, 219, 254, 255),
+        glow_color=(96, 165, 250, 210),
+    )
+    cur_x += w_lval
+    draw.text((cur_x, top_y + 20), rank_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
+    cur_x += w_rlbl
+    _draw_glow_text(
+        card,
+        (cur_x, top_y),
+        rank_val_str,
+        font_num,
+        fill_color=(233, 213, 255, 255),
+        glow_color=(168, 85, 247, 210),
+    )
+
+    # Dòng XP: "137925 / 146250 XP"
+    xp_text = f"{xp} / {next_xp} XP"
+    w_xp = draw.textlength(xp_text, font=font_xp)
+    _draw_glow_text(
+        card,
+        (right_align_x - w_xp, 206),
+        xp_text,
+        font_xp,
+        fill_color=(248, 250, 252, 255),
+        glow_color=(147, 197, 253, 170),
+    )
+
+    # --- 3. Thanh tiến trình XP phát sáng gradient tím -> xanh dương ---
+    bar_glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    bg_bar_draw = ImageDraw.Draw(bar_glow)
+    bg_bar_draw.rounded_rectangle(
+        [bar_x1 - 4, bar_y1 - 4, bar_x2 + 4, bar_y2 + 4],
+        radius=26,
+        outline=(147, 197, 253, 220),
+        width=6,
+    )
+    bar_glow = bar_glow.filter(ImageFilter.GaussianBlur(radius=6))
+    card.alpha_composite(bar_glow)
+
+    draw.rounded_rectangle(
+        [bar_x1, bar_y1, bar_x2, bar_y2],
+        radius=24,
+        fill=(24, 32, 68, 190),
+        outline=(191, 219, 254, 245),
+        width=3,
+    )
+
+    progress = min(1.0, max(0.06, (xp - prev_xp) / max(1, next_xp - prev_xp)))
+    inner_x1, inner_y1 = bar_x1 + 6, bar_y1 + 6
+    inner_x2 = inner_x1 + int((bar_x2 - bar_x1 - 12) * progress)
+    inner_y2 = bar_y2 - 6
+
+    if inner_x2 > inner_x1 + 20:
+        grad_w = inner_x2 - inner_x1
+        grad_h = inner_y2 - inner_y1
+        grad_img = Image.new("RGBA", (grad_w, grad_h), (0, 0, 0, 0))
+        g_draw = ImageDraw.Draw(grad_img)
+        for gx in range(grad_w):
+            t = gx / max(1, grad_w)
+            r = int(196 * (1 - t) + 147 * t)
+            g = int(181 * (1 - t) + 215 * t)
+            b = int(253 * (1 - t) + 255 * t)
+            g_draw.line([(gx, 0), (gx, grad_h)], fill=(r, g, b, 245))
+
+        g_mask = Image.new("L", (grad_w, grad_h), 0)
+        ImageDraw.Draw(g_mask).rounded_rectangle([0, 0, grad_w, grad_h], radius=18, fill=255)
+        card.paste(grad_img, (inner_x1, inner_y1), g_mask)
+
+    # Hoa anh đào ở đầu bên phải thanh tiến trình
+    _draw_sakura_flower(
+        draw,
+        bar_x2 - 22,
+        (bar_y1 + bar_y2) // 2,
+        22,
+        (233, 213, 255, 245),
+        (168, 85, 247, 255),
+    )
+
+    bio = BytesIO()
+    bio.name = "rank_card.png"
+    card.convert("RGB").save(bio, format="PNG")
+    bio.seek(0)
+    return bio
+
+
+def _delete_rank_msg_job(context: CallbackContext):
+    chat_id, msg_id = context.job.context
+    try:
+        context.bot.delete_message(chat_id=chat_id, message_id=msg_id)
+    except BadRequest:
+        pass
+
+
+def rank_command(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+
+    if chat.type == "private":
+        message.reply_text("Lệnh /rank chỉ sử dụng được trong nhóm chat!")
+        return
+
+    # Lệnh /rank chỉ áp dụng cho chính bản thân người gọi lệnh
+    target_id = user.id
+
+    with RANK_DB_LOCK:
+        row = (
+            SESSION.query(GroupUserRank)
+            .filter(
+                GroupUserRank.chat_id == str(chat.id),
+                GroupUserRank.user_id == target_id,
+            )
+            .first()
+        )
+        xp = row.xp if row else 0
+        msg_count = row.messages if row else 0
+
+        higher_count = (
+            SESSION.query(GroupUserRank)
+            .filter(
+                GroupUserRank.chat_id == str(chat.id),
+                GroupUserRank.xp > xp,
+            )
+            .count()
+        )
+        rank_pos = higher_count + 1
+
+    level, prev_xp, next_xp, rem_msgs = get_level_info(xp)
+    realm_title = get_cultivation_realm(level)
+
+    if is_user_admin(chat, target_id):
+        perm_text = "🛡️ Quản trị viên (Admin)"
+    elif is_approved(chat.id, target_id):
+        perm_text = "🛡 Toàn quyền (Whitelist VIP)"
+    else:
+        perm_text = "👤 Thành viên thường"
+
+    avatar_bytes = None
+    try:
+        photos = context.bot.get_user_profile_photos(target_id, limit=1)
+        if photos.total_count > 0:
+            file_obj = context.bot.get_file(photos.photos[0][-1].file_id)
+            avatar_bytes = bytes(file_obj.download_as_bytearray())
+    except Exception:
+        pass
+
+    display_name = user.full_name or user.first_name or str(target_id)
+    card_img = generate_anime_rank_card(
+        name=display_name,
+        level=level,
+        rank_pos=rank_pos,
+        xp=xp,
+        prev_xp=prev_xp,
+        next_xp=next_xp,
+        avatar_bytes=avatar_bytes,
+    )
+
+    user_link = mention_html(target_id, html.escape(display_name))
+    caption = (
+        f"🎖 <b>THẺ CẤP ĐỘ THÀNH VIÊN</b>\n"
+        f"👤 {user_link} — Level {level} — <b>{realm_title}</b> 👑 (Hạng #{rank_pos})\n"
+        f"✨ XP: <b>{xp:,} / {next_xp:,} xp</b> ({msg_count:,} tin • còn <b>{rem_msgs:,}</b> tin lên Lv.{level + 1})\n"
+        f"🔓 Quyền: {perm_text}\n\n"
+        f"⏱ <i>Thẻ tự xóa sau 15 giây.</i>"
+    )
+
+    sent = context.bot.send_photo(
+        chat_id=chat.id,
+        photo=card_img,
+        caption=caption,
+        parse_mode=ParseMode.HTML,
+        reply_to_message_id=message.message_id,
+    )
+
+    context.job_queue.run_once(
+        _delete_rank_msg_job,
+        when=15,
+        context=(chat.id, sent.message_id),
+    )
+
+
 __help__ = """
  ❍ /report*:* Reply một tin nhắn vi phạm để gửi báo cáo trực tiếp đến hộp thư riêng của Quản trị viên.
+ ❍ /rank*:* Xem thẻ cấp độ, cảnh giới tu luyện, điểm XP và thứ hạng tương tác của bản thân trong nhóm (tự xóa sau 15 giây).
+ ❍ *Tự động theo dõi tên:* Bot tự động thông báo khi thành viên thay đổi tên hiển thị hoặc `@username`.
 
 *Chỉ dành cho Quản trị viên:*
  ❍ /settag <ID / @username / reply> <tag>*:* Đặt danh hiệu (tag) tùy chỉnh cho thành viên trong nhóm.
@@ -850,6 +1405,14 @@ CANCEL_GA_HANDLER = CommandHandler("huyga", cancel_giveaway, run_async=True)
 GANOW_HANDLER = CommandHandler("ganow", giveaway_now, run_async=True)
 LIST_GA_HANDLER = CommandHandler("giveaways", list_giveaways, run_async=True)
 REROLL_GA_HANDLER = CommandHandler("reroll", reroll_giveaway, run_async=True)
+RANK_HANDLER = CommandHandler(
+    "rank", rank_command, filters=Filters.chat_type.groups, run_async=True
+)
+ACTIVITY_TRACKER_HANDLER = MessageHandler(
+    Filters.all & ~Filters.status_update,
+    track_member_activity,
+    run_async=True,
+)
 
 dispatcher.add_handler(REPORT_HANDLER)
 dispatcher.add_handler(REPORT_ACTION_CALLBACK)
@@ -860,3 +1423,5 @@ dispatcher.add_handler(CANCEL_GA_HANDLER)
 dispatcher.add_handler(GANOW_HANDLER)
 dispatcher.add_handler(LIST_GA_HANDLER)
 dispatcher.add_handler(REROLL_GA_HANDLER)
+dispatcher.add_handler(RANK_HANDLER)
+dispatcher.add_handler(ACTIVITY_TRACKER_HANDLER, 11)
