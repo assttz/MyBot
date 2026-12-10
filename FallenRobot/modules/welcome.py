@@ -48,6 +48,8 @@ from FallenRobot.modules.helper_funcs.string_handling import (
 from FallenRobot.modules.log_channel import loggable
 from FallenRobot.modules.sql.global_bans_sql import is_user_gbanned
 
+CUSTOM_DEFAULT_WELCOME = "Chào mừng bạn đến với nơi tiệp cận trái tim của cô ấy!"
+
 VALID_WELCOME_FORMATTERS = [
     "first",
     "last",
@@ -103,8 +105,8 @@ def send(update, message, keyboard, backup_message):
         elif excp.message == "Button_url_invalid":
             msg = update.effective_message.reply_text(
                 markdown_parser(
-                    backup_message + "\nNote: the current message has an invalid url "
-                    "in one of its buttons. Please update."
+                    backup_message
+                    + "\nLưu ý: Tin nhắn chào mừng hiện tại chứa một đường dẫn (URL) không hợp lệ trong nút bấm. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
                 reply_to_message_id=reply,
@@ -112,9 +114,8 @@ def send(update, message, keyboard, backup_message):
         elif excp.message == "Unsupported url protocol":
             msg = update.effective_message.reply_text(
                 markdown_parser(
-                    backup_message + "\nNote: the current message has buttons which "
-                    "use url protocols that are unsupported by "
-                    "telegram. Please update."
+                    backup_message
+                    + "\nLưu ý: Nút bấm trong tin nhắn chào mừng sử dụng giao thức URL không được Telegram hỗ trợ. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
                 reply_to_message_id=reply,
@@ -122,8 +123,8 @@ def send(update, message, keyboard, backup_message):
         elif excp.message == "Wrong url host":
             msg = update.effective_message.reply_text(
                 markdown_parser(
-                    backup_message + "\nNote: the current message has some bad urls. "
-                    "Please update."
+                    backup_message
+                    + "\nLưu ý: Tin nhắn chào mừng chứa địa chỉ URL bị lỗi. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
                 reply_to_message_id=reply,
@@ -136,8 +137,8 @@ def send(update, message, keyboard, backup_message):
         else:
             msg = update.effective_message.reply_text(
                 markdown_parser(
-                    backup_message + "\nNote: An error occured when sending the "
-                    "custom message. Please update."
+                    backup_message
+                    + "\nLưu ý: Đã xảy ra lỗi khi gửi tin nhắn chào mừng tùy chỉnh. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
                 reply_to_message_id=reply,
@@ -161,7 +162,6 @@ def new_member(update: Update, context: CallbackContext):
 
     for new_mem in new_members:
         welcome_log = None
-        res = None
         sent = None
         should_mute = True
         welcome_bool = True
@@ -170,7 +170,6 @@ def new_member(update: Update, context: CallbackContext):
         if should_welc:
             reply = update.message.message_id
             cleanserv = sql.clean_service(chat.id)
-            # Clean service welcome
             if cleanserv:
                 try:
                     dispatcher.bot.delete_message(chat.id, update.message.message_id)
@@ -178,102 +177,104 @@ def new_member(update: Update, context: CallbackContext):
                     pass
                 reply = False
 
-            # Give the owner a special welcome
+            # Chào mừng Chủ sở hữu bot
             if new_mem.id == OWNER_ID:
                 update.effective_message.reply_text(
-                    "Oh, Genos? Let's get this moving.", reply_to_message_id=reply
+                    "Chủ sở hữu bot vừa tham gia nhóm!", reply_to_message_id=reply
                 )
                 welcome_log = (
                     f"{html.escape(chat.title)}\n"
                     f"#USER_JOINED\n"
-                    f"Bot Owner just joined the group"
+                    f"Chủ sở hữu bot vừa tham gia nhóm"
                 )
                 continue
 
-            # Welcome Devs
+            # Chào mừng Nhà phát triển bot
             elif new_mem.id in DEV_USERS:
                 update.effective_message.reply_text(
-                    "Be cool! A member of the Heroes Association just joined.",
+                    "Nhà phát triển bot vừa tham gia nhóm!",
                     reply_to_message_id=reply,
                 )
                 welcome_log = (
                     f"{html.escape(chat.title)}\n"
                     f"#USER_JOINED\n"
-                    f"Bot Dev just joined the group"
+                    f"Nhà phát triển bot vừa tham gia nhóm"
                 )
                 continue
 
-            # Welcome Sudos
+            # Chào mừng Sudo (Dragons)
             elif new_mem.id in DRAGONS:
                 update.effective_message.reply_text(
-                    "Whoa! A Dragon disaster just joined! Stay Alert!",
+                    "Quản trị viên cấp cao của hệ thống vừa tham gia nhóm!",
                     reply_to_message_id=reply,
                 )
                 welcome_log = (
                     f"{html.escape(chat.title)}\n"
                     f"#USER_JOINED\n"
-                    f"Bot Sudo just joined the group"
+                    f"Quản trị viên cấp cao vừa tham gia nhóm"
                 )
                 continue
 
-            # Welcome Support
+            # Chào mừng Đội ngũ hỗ trợ (Demons)
             elif new_mem.id in DEMONS:
                 update.effective_message.reply_text(
-                    "Huh! Someone with a Demon disaster level just joined!",
+                    "Thành viên đội ngũ hỗ trợ bot vừa tham gia nhóm!",
                     reply_to_message_id=reply,
                 )
                 welcome_log = (
                     f"{html.escape(chat.title)}\n"
                     f"#USER_JOINED\n"
-                    f"Bot Support just joined the group"
+                    f"Hỗ trợ viên bot vừa tham gia nhóm"
                 )
                 continue
 
-            # Welcome Whitelisted
+            # Chào mừng danh sách ưu tiên (Tigers)
             elif new_mem.id in TIGERS:
                 update.effective_message.reply_text(
-                    "Roar! A Tiger disaster just joined!", reply_to_message_id=reply
+                    "Thành viên thuộc danh sách ưu tiên vừa tham gia nhóm!",
+                    reply_to_message_id=reply,
                 )
                 welcome_log = (
                     f"{html.escape(chat.title)}\n"
                     f"#USER_JOINED\n"
-                    f"A whitelisted user joined the chat"
+                    f"Thành viên ưu tiên vừa tham gia nhóm"
                 )
                 continue
 
-            # Welcome Tigers
+            # Chào mừng danh sách miễn nhiễm (Wolves)
             elif new_mem.id in WOLVES:
                 update.effective_message.reply_text(
-                    "Awoo! A Wolf disaster just joined!", reply_to_message_id=reply
+                    "Thành viên được miễn trừ vừa tham gia nhóm!",
+                    reply_to_message_id=reply,
                 )
                 welcome_log = (
                     f"{html.escape(chat.title)}\n"
                     f"#USER_JOINED\n"
-                    f"A whitelisted user joined the chat"
+                    f"Thành viên miễn trừ vừa tham gia nhóm"
                 )
                 continue
 
-            # Welcome yourself
+            # Khi chính bot được thêm vào nhóm
             elif new_mem.id == bot.id:
                 if not FallenRobot.ALLOW_CHATS:
                     with suppress(BadRequest):
                         update.effective_message.reply_text(
-                            f"Groups are disabled for {bot.first_name}, I'm outta here."
+                            f"Tính năng hoạt động trong nhóm hiện đang tắt đối với {bot.first_name}, xin phép rời nhóm."
                         )
                     bot.leave_chat(update.effective_chat.id)
                     return
                 bot.send_message(
                     EVENT_LOGS,
-                    "#NEW_GROUP\n<b>Group name:</b> {}\n<b>ID:</b> <code>{}</code>\nAdded by : {} | <code>{}</code>".format(
+                    "#NEW_GROUP\n<b>Tên nhóm:</b> {}\n<b>ID:</b> <code>{}</code>\nThêm bởi: {} | <code>{}</code>".format(
                         html.escape(chat.title),
                         chat.id,
-                        user.first_name or "Unknown",
+                        html.escape(user.first_name or "Không rõ"),
                         user.id,
                     ),
                     parse_mode=ParseMode.HTML,
                 )
                 update.effective_message.reply_text(
-                    "Watashi ga kita !", reply_to_message_id=reply
+                    CUSTOM_DEFAULT_WELCOME, reply_to_message_id=reply
                 )
                 continue
 
@@ -284,16 +285,9 @@ def new_member(update: Update, context: CallbackContext):
                 if welc_type not in (sql.Types.TEXT, sql.Types.BUTTON_TEXT):
                     media_wel = True
 
-                first_name = (
-                    new_mem.first_name or "PersonWithNoName"
-                )  # edge case of empty name - occurs for some bugs.
+                first_name = new_mem.first_name or "Thành viên mới"
 
-                if cust_welcome:
-                    if cust_welcome == sql.DEFAULT_WELCOME:
-                        cust_welcome = random.choice(
-                            sql.DEFAULT_WELCOME_MESSAGES
-                        ).format(first=escape_markdown(first_name))
-
+                if cust_welcome and cust_welcome != sql.DEFAULT_WELCOME:
                     if new_mem.last_name:
                         fullname = escape_markdown(f"{first_name} {new_mem.last_name}")
                     else:
@@ -318,16 +312,11 @@ def new_member(update: Update, context: CallbackContext):
                         chatname=escape_markdown(chat.title),
                         id=new_mem.id,
                     )
-
                 else:
-                    res = random.choice(sql.DEFAULT_WELCOME_MESSAGES).format(
-                        first=escape_markdown(first_name)
-                    )
+                    res = CUSTOM_DEFAULT_WELCOME
                     keyb = []
 
-                backup_message = random.choice(sql.DEFAULT_WELCOME_MESSAGES).format(
-                    first=escape_markdown(first_name)
-                )
+                backup_message = CUSTOM_DEFAULT_WELCOME
                 keyboard = InlineKeyboardMarkup(keyb)
 
         else:
@@ -337,13 +326,12 @@ def new_member(update: Update, context: CallbackContext):
             backup_message = None
             reply = None
 
-        # User exceptions from welcomemutes
+        # Ngoại lệ welcomemute
         if (
             is_user_ban_protected(chat, new_mem.id, chat.get_member(new_mem.id))
             or human_checks
         ):
             should_mute = False
-        # Join welcome: soft mute
         if new_mem.is_bot:
             should_mute = False
 
@@ -398,15 +386,15 @@ def new_member(update: Update, context: CallbackContext):
                         )
                     new_join_mem = f'<a href="tg://user?id={user.id}">{html.escape(new_mem.first_name)}</a>'
                     message = msg.reply_text(
-                        f"{new_join_mem}, click the button below to prove you're human.\nYou have 120 seconds.",
+                        f"{new_join_mem}, vui lòng nhấn nút bên dưới để xác minh bạn không phải người máy.\nBạn có 120 giây.",
                         reply_markup=InlineKeyboardMarkup(
                             [
-                                {
+                                [
                                     InlineKeyboardButton(
-                                        text="Yes, I'm human.",
+                                        text="Tôi không phải người máy",
                                         callback_data=f"user_join_({new_mem.id})",
                                     )
-                                }
+                                ]
                             ]
                         ),
                         parse_mode=ParseMode.HTML,
@@ -460,8 +448,8 @@ def new_member(update: Update, context: CallbackContext):
         return (
             f"{html.escape(chat.title)}\n"
             f"#USER_JOINED\n"
-            f"<b>User</b>: {mention_html(user.id, user.first_name)}\n"
-            f"<b>ID</b>: <code>{user.id}</code>"
+            f"<b>Thành viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>ID:</b> <code>{user.id}</code>"
         )
 
     return ""
@@ -469,21 +457,23 @@ def new_member(update: Update, context: CallbackContext):
 
 def check_not_bot(member, chat_id, message_id, context):
     bot = context.bot
-    member_dict = VERIFIED_USER_WAITLIST.pop(member.id)
+    member_dict = VERIFIED_USER_WAITLIST.pop(member.id, None)
+    if not member_dict:
+        return
     member_status = member_dict.get("status")
     if not member_status:
         try:
             bot.unban_chat_member(chat_id, member.id)
-        except:
+        except Exception:
             pass
 
         try:
             bot.edit_message_text(
-                "*kicks user*\nThey can always rejoin and try.",
+                "Đã mời thành viên rời nhóm do quá thời gian xác minh.",
                 chat_id=chat_id,
                 message_id=message_id,
             )
-        except:
+        except Exception:
             pass
 
 
@@ -499,7 +489,6 @@ def left_member(update: Update, context: CallbackContext):
     if should_goodbye:
         reply = update.message.message_id
         cleanserv = sql.clean_service(chat.id)
-        # Clean service welcome
         if cleanserv:
             try:
                 dispatcher.bot.delete_message(chat.id, update.message.message_id)
@@ -509,27 +498,20 @@ def left_member(update: Update, context: CallbackContext):
 
         left_mem = update.effective_message.left_chat_member
         if left_mem:
-            # Dont say goodbyes to gbanned users
             if is_user_gbanned(left_mem.id):
                 return
 
-            # Ignore bot being kicked
             if left_mem.id == bot.id:
                 return
 
-            # if media goodbye, use appropriate function for it
             if goodbye_type != sql.Types.TEXT and goodbye_type != sql.Types.BUTTON_TEXT:
                 ENUM_FUNC_MAP[goodbye_type](chat.id, cust_goodbye)
                 return
 
-            first_name = (
-                left_mem.first_name or "PersonWithNoName"
-            )  # edge case of empty name - occurs for some bugs.
-            if cust_goodbye:
-                if cust_goodbye == sql.DEFAULT_GOODBYE:
-                    cust_goodbye = random.choice(sql.DEFAULT_GOODBYE_MESSAGES).format(
-                        first=escape_markdown(first_name)
-                    )
+            first_name = left_mem.first_name or "Thành viên"
+            default_vn_goodbye = f"Tạm biệt {escape_markdown(first_name)}!"
+
+            if cust_goodbye and cust_goodbye != sql.DEFAULT_GOODBYE:
                 if left_mem.last_name:
                     fullname = escape_markdown(f"{first_name} {left_mem.last_name}")
                 else:
@@ -556,34 +538,27 @@ def left_member(update: Update, context: CallbackContext):
                 )
                 buttons = sql.get_gdbye_buttons(chat.id)
                 keyb = build_keyboard(buttons)
-
             else:
-                res = random.choice(sql.DEFAULT_GOODBYE_MESSAGES).format(
-                    first=first_name
-                )
+                res = default_vn_goodbye
                 keyb = []
 
             keyboard = InlineKeyboardMarkup(keyb)
-
-            send(
-                update,
-                res,
-                keyboard,
-                random.choice(sql.DEFAULT_GOODBYE_MESSAGES).format(first=first_name),
-            )
+            send(update, res, keyboard, default_vn_goodbye)
 
 
 @user_admin
 def welcome(update: Update, context: CallbackContext):
     args = context.args
     chat = update.effective_chat
-    # if no args, show current replies.
     if not args or args[0].lower() == "noformat":
         noformat = True
         pref, welcome_m, cust_content, welcome_type = sql.get_welc_pref(chat.id)
+        if not welcome_m or welcome_m == sql.DEFAULT_WELCOME:
+            welcome_m = CUSTOM_DEFAULT_WELCOME
+
         update.effective_message.reply_text(
-            f"This chat has it's welcome setting set to: `{pref}`.\n"
-            f"*The welcome message (not filling the {{}}) is:*",
+            f"Trạng thái lời chào của nhóm hiện đang đặt là: `{pref}`.\n"
+            f"*Nội dung lời chào (chưa thay thế biến {{}}) là:*",
             parse_mode=ParseMode.MARKDOWN,
         )
 
@@ -592,18 +567,15 @@ def welcome(update: Update, context: CallbackContext):
             if noformat:
                 welcome_m += revert_buttons(buttons)
                 update.effective_message.reply_text(welcome_m)
-
             else:
                 keyb = build_keyboard(buttons)
                 keyboard = InlineKeyboardMarkup(keyb)
-
-                send(update, welcome_m, keyboard, sql.DEFAULT_WELCOME)
+                send(update, welcome_m, keyboard, CUSTOM_DEFAULT_WELCOME)
         else:
             buttons = sql.get_welc_buttons(chat.id)
             if noformat:
                 welcome_m += revert_buttons(buttons)
                 ENUM_FUNC_MAP[welcome_type](chat.id, cust_content, caption=welcome_m)
-
             else:
                 keyb = build_keyboard(buttons)
                 keyboard = InlineKeyboardMarkup(keyb)
@@ -613,25 +585,25 @@ def welcome(update: Update, context: CallbackContext):
                     caption=welcome_m,
                     reply_markup=keyboard,
                     parse_mode=ParseMode.MARKDOWN,
-                    disable_web_page_preview=True,
+                    disable_web_page_previews=True,
                 )
 
     elif len(args) >= 1:
         if args[0].lower() in ("on", "yes"):
             sql.set_welc_preference(str(chat.id), True)
             update.effective_message.reply_text(
-                "Okay! I'll greet members when they join."
+                "Đã bật lời chào khi có thành viên mới tham gia nhóm!"
             )
 
         elif args[0].lower() in ("off", "no"):
             sql.set_welc_preference(str(chat.id), False)
             update.effective_message.reply_text(
-                "I'll go loaf around and not welcome anyone then."
+                "Đã tắt lời chào thành viên mới."
             )
 
         else:
             update.effective_message.reply_text(
-                "I understand 'on/yes' or 'off/no' only!"
+                "Chỉ hỗ trợ các giá trị: 'on/yes' hoặc 'off/no'!"
             )
 
 
@@ -643,9 +615,12 @@ def goodbye(update: Update, context: CallbackContext):
     if not args or args[0] == "noformat":
         noformat = True
         pref, goodbye_m, goodbye_type = sql.get_gdbye_pref(chat.id)
+        if not goodbye_m or goodbye_m == sql.DEFAULT_GOODBYE:
+            goodbye_m = "Tạm biệt {first}!"
+
         update.effective_message.reply_text(
-            f"This chat has it's goodbye setting set to: `{pref}`.\n"
-            f"*The goodbye  message (not filling the {{}}) is:*",
+            f"Trạng thái lời tạm biệt của nhóm hiện đang đặt là: `{pref}`.\n"
+            f"*Nội dung lời tạm biệt (chưa thay thế biến {{}}) là:*",
             parse_mode=ParseMode.MARKDOWN,
         )
 
@@ -654,17 +629,13 @@ def goodbye(update: Update, context: CallbackContext):
             if noformat:
                 goodbye_m += revert_buttons(buttons)
                 update.effective_message.reply_text(goodbye_m)
-
             else:
                 keyb = build_keyboard(buttons)
                 keyboard = InlineKeyboardMarkup(keyb)
-
-                send(update, goodbye_m, keyboard, sql.DEFAULT_GOODBYE)
-
+                send(update, goodbye_m, keyboard, "Tạm biệt {first}!")
         else:
             if noformat:
                 ENUM_FUNC_MAP[goodbye_type](chat.id, goodbye_m)
-
             else:
                 ENUM_FUNC_MAP[goodbye_type](
                     chat.id, goodbye_m, parse_mode=ParseMode.MARKDOWN
@@ -673,16 +644,15 @@ def goodbye(update: Update, context: CallbackContext):
     elif len(args) >= 1:
         if args[0].lower() in ("on", "yes"):
             sql.set_gdbye_preference(str(chat.id), True)
-            update.effective_message.reply_text("Ok!")
+            update.effective_message.reply_text("Đã bật lời tạm biệt khi thành viên rời nhóm!")
 
         elif args[0].lower() in ("off", "no"):
             sql.set_gdbye_preference(str(chat.id), False)
-            update.effective_message.reply_text("Ok!")
+            update.effective_message.reply_text("Đã tắt lời tạm biệt thành viên rời nhóm!")
 
         else:
-            # idek what you're writing, say yes or no
             update.effective_message.reply_text(
-                "I understand 'on/yes' or 'off/no' only!"
+                "Chỉ hỗ trợ các giá trị: 'on/yes' hoặc 'off/no'!"
             )
 
 
@@ -696,17 +666,17 @@ def set_welcome(update: Update, context: CallbackContext) -> str:
     text, data_type, content, buttons = get_welcome_type(msg)
 
     if data_type is None:
-        msg.reply_text("You didn't specify what to reply with!")
+        msg.reply_text("Vui lòng nhập nội dung hoặc reply tin nhắn/phương tiện muốn đặt làm lời chào!")
         return ""
 
     sql.set_custom_welcome(chat.id, content, text, data_type, buttons)
-    msg.reply_text("Successfully set custom welcome message!")
+    msg.reply_text("Đã thiết lập lời chào tùy chỉnh thành công!")
 
     return (
         f"<b>{html.escape(chat.title)}:</b>\n"
         f"#SET_WELCOME\n"
-        f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-        f"Set the welcome message."
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"Đã cập nhật lời chào thành viên mới."
     )
 
 
@@ -716,16 +686,16 @@ def reset_welcome(update: Update, context: CallbackContext) -> str:
     chat = update.effective_chat
     user = update.effective_user
 
-    sql.set_custom_welcome(chat.id, None, sql.DEFAULT_WELCOME, sql.Types.TEXT)
+    sql.set_custom_welcome(chat.id, None, CUSTOM_DEFAULT_WELCOME, sql.Types.TEXT)
     update.effective_message.reply_text(
-        "Successfully reset welcome message to default!"
+        f"Đã đặt lại lời chào về mặc định:\n\"{CUSTOM_DEFAULT_WELCOME}\""
     )
 
     return (
         f"<b>{html.escape(chat.title)}:</b>\n"
         f"#RESET_WELCOME\n"
-        f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-        f"Reset the welcome message to default."
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"Đã đặt lại lời chào về mặc định."
     )
 
 
@@ -738,16 +708,16 @@ def set_goodbye(update: Update, context: CallbackContext) -> str:
     text, data_type, content, buttons = get_welcome_type(msg)
 
     if data_type is None:
-        msg.reply_text("You didn't specify what to reply with!")
+        msg.reply_text("Vui lòng nhập nội dung hoặc reply tin nhắn muốn đặt làm lời tạm biệt!")
         return ""
 
     sql.set_custom_gdbye(chat.id, content or text, data_type, buttons)
-    msg.reply_text("Successfully set custom goodbye message!")
+    msg.reply_text("Đã thiết lập lời tạm biệt tùy chỉnh thành công!")
     return (
         f"<b>{html.escape(chat.title)}:</b>\n"
         f"#SET_GOODBYE\n"
-        f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-        f"Set the goodbye message."
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"Đã cập nhật lời tạm biệt thành viên."
     )
 
 
@@ -757,16 +727,16 @@ def reset_goodbye(update: Update, context: CallbackContext) -> str:
     chat = update.effective_chat
     user = update.effective_user
 
-    sql.set_custom_gdbye(chat.id, sql.DEFAULT_GOODBYE, sql.Types.TEXT)
+    sql.set_custom_gdbye(chat.id, "Tạm biệt {first}!", sql.Types.TEXT)
     update.effective_message.reply_text(
-        "Successfully reset goodbye message to default!"
+        "Đã đặt lại lời tạm biệt về mặc định!"
     )
 
     return (
         f"<b>{html.escape(chat.title)}:</b>\n"
         f"#RESET_GOODBYE\n"
-        f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-        f"Reset the goodbye message."
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"Đã đặt lại lời tạm biệt về mặc định."
     )
 
 
@@ -781,46 +751,46 @@ def welcomemute(update: Update, context: CallbackContext) -> str:
     if len(args) >= 1:
         if args[0].lower() in ("off", "no"):
             sql.set_welcome_mutes(chat.id, False)
-            msg.reply_text("I will no longer mute people on joining!")
+            msg.reply_text("Đã tắt tính năng hạn chế thành viên mới tham gia nhóm!")
             return (
                 f"<b>{html.escape(chat.title)}:</b>\n"
                 f"#WELCOME_MUTE\n"
-                f"<b>• Admin:</b> {mention_html(user.id, user.first_name)}\n"
-                f"Has toggled welcome mute to <b>OFF</b>."
+                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"Đã tắt welcomemute (<b>OFF</b>)."
             )
         elif args[0].lower() in ["soft"]:
             sql.set_welcome_mutes(chat.id, "soft")
             msg.reply_text(
-                "I will restrict users' permission to send media for 24 hours."
+                "Thành viên mới tham gia sẽ bị hạn chế gửi phương tiện/nhãn dán trong 24 giờ đầu."
             )
             return (
                 f"<b>{html.escape(chat.title)}:</b>\n"
                 f"#WELCOME_MUTE\n"
-                f"<b>• Admin:</b> {mention_html(user.id, user.first_name)}\n"
-                f"Has toggled welcome mute to <b>SOFT</b>."
+                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"Đã đặt chế độ welcomemute sang <b>SOFT</b>."
             )
         elif args[0].lower() in ["strong"]:
             sql.set_welcome_mutes(chat.id, "strong")
             msg.reply_text(
-                "I will now mute people when they join until they prove they're not a bot.\nThey will have 120seconds before they get kicked."
+                "Thành viên mới tham gia sẽ bị tạm khóa nhắn tin cho đến khi nhấn nút xác minh trong vòng 120 giây."
             )
             return (
                 f"<b>{html.escape(chat.title)}:</b>\n"
                 f"#WELCOME_MUTE\n"
-                f"<b>• Admin:</b> {mention_html(user.id, user.first_name)}\n"
-                f"Has toggled welcome mute to <b>STRONG</b>."
+                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"Đã đặt chế độ welcomemute sang <b>STRONG</b>."
             )
         else:
             msg.reply_text(
-                "Please enter <code>off</code>/<code>no</code>/<code>soft</code>/<code>strong</code>!",
+                "Vui lòng nhập <code>off</code>/<code>no</code>/<code>soft</code>/<code>strong</code>!",
                 parse_mode=ParseMode.HTML,
             )
             return ""
     else:
         curr_setting = sql.welcome_mutes(chat.id)
         reply = (
-            f"\n Give me a setting!\nChoose one out of: <code>off</code>/<code>no</code> or <code>soft</code> or <code>strong</code> only! \n"
-            f"Current setting: <code>{curr_setting}</code>"
+            f"Vui lòng chọn một chế độ: <code>off</code> / <code>soft</code> / <code>strong</code>!\n"
+            f"Chế độ hiện tại: <code>{curr_setting}</code>"
         )
         msg.reply_text(reply, parse_mode=ParseMode.HTML)
         return ""
@@ -837,68 +807,70 @@ def clean_welcome(update: Update, context: CallbackContext) -> str:
         clean_pref = sql.get_clean_pref(chat.id)
         if clean_pref:
             update.effective_message.reply_text(
-                "I should be deleting welcome messages up to two days old."
+                "Hiện bot đang tự động xóa các tin nhắn chào mừng cũ."
             )
         else:
             update.effective_message.reply_text(
-                "I'm currently not deleting old welcome messages!"
+                "Hiện bot không xóa các tin nhắn chào mừng cũ."
             )
         return ""
 
     if args[0].lower() in ("on", "yes"):
         sql.set_clean_welcome(str(chat.id), True)
-        update.effective_message.reply_text("I'll try to delete old welcome messages!")
+        update.effective_message.reply_text("Đã bật tự động xóa tin nhắn chào mừng cũ!")
         return (
             f"<b>{html.escape(chat.title)}:</b>\n"
             f"#CLEAN_WELCOME\n"
-            f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-            f"Has toggled clean welcomes to <code>ON</code>."
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"Đã bật cleanwelcome (<code>ON</code>)."
         )
     elif args[0].lower() in ("off", "no"):
         sql.set_clean_welcome(str(chat.id), False)
-        update.effective_message.reply_text("I won't delete old welcome messages.")
+        update.effective_message.reply_text("Đã tắt tự động xóa tin nhắn chào mừng cũ.")
         return (
             f"<b>{html.escape(chat.title)}:</b>\n"
             f"#CLEAN_WELCOME\n"
-            f"<b>Admin:</b> {mention_html(user.id, user.first_name)}\n"
-            f"Has toggled clean welcomes to <code>OFF</code>."
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"Đã tắt cleanwelcome (<code>OFF</code>)."
         )
     else:
-        update.effective_message.reply_text("I understand 'on/yes' or 'off/no' only!")
+        update.effective_message.reply_text("Chỉ hỗ trợ 'on/yes' hoặc 'off/no'!")
         return ""
 
 
 @user_admin
 def cleanservice(update: Update, context: CallbackContext) -> str:
     args = context.args
-    chat = update.effective_chat  # type: Optional[Chat]
+    chat = update.effective_chat
     if chat.type != chat.PRIVATE:
         if len(args) >= 1:
-            var = args[0]
+            var = args[0].lower()
             if var in ("no", "off"):
                 sql.set_clean_service(chat.id, False)
-                update.effective_message.reply_text("Welcome clean service is : off")
+                update.effective_message.reply_text("Tự động xóa thông báo tham gia/rời nhóm: Tắt (off)")
             elif var in ("yes", "on"):
                 sql.set_clean_service(chat.id, True)
-                update.effective_message.reply_text("Welcome clean service is : on")
+                update.effective_message.reply_text("Tự động xóa thông báo tham gia/rời nhóm: Bật (on)")
             else:
                 update.effective_message.reply_text(
-                    "Invalid option", parse_mode=ParseMode.HTML
+                    "Tham số không hợp lệ!", parse_mode=ParseMode.HTML
                 )
         else:
             update.effective_message.reply_text(
-                "Usage is <code>on</code>/<code>yes</code> or <code>off</code>/<code>no</code>",
+                "Cú pháp: <code>on</code>/<code>yes</code> hoặc <code>off</code>/<code>no</code>",
                 parse_mode=ParseMode.HTML,
             )
     else:
         curr = sql.clean_service(chat.id)
         if curr:
             update.effective_message.reply_text(
-                "Welcome clean service is : <code>on</code>", parse_mode=ParseMode.HTML
+                "Tự động xóa thông báo dịch vụ hiện đang: <code>bật (on)</code>",
+                parse_mode=ParseMode.HTML,
             )
         else:
             update.effective_message.reply_text(
-                "Welcome clean service is : <code>off</code>", parse_mode=ParseMode.HTML
+                "Tự động xóa thông báo dịch vụ hiện đang: <code>tắt (off)</code>",
+                parse_mode=ParseMode.HTML,
             )
 
 
@@ -913,10 +885,13 @@ def user_button(update: Update, context: CallbackContext):
 
     if join_user == user.id:
         sql.set_human_checks(user.id, chat.id)
-        member_dict = VERIFIED_USER_WAITLIST.pop(user.id)
+        member_dict = VERIFIED_USER_WAITLIST.pop(user.id, None)
+        if not member_dict:
+            query.answer(text="Phiên xác minh đã hết hạn!")
+            return
         member_dict["status"] = True
         VERIFIED_USER_WAITLIST.update({user.id: member_dict})
-        query.answer(text="Yeet! You're a human, unmuted!")
+        query.answer(text="Xác minh thành công! Bạn đã có thể nhắn tin.")
         bot.restrict_chat_member(
             chat.id,
             user.id,
@@ -933,7 +908,7 @@ def user_button(update: Update, context: CallbackContext):
         )
         try:
             bot.deleteMessage(chat.id, message.message_id)
-        except:
+        except Exception:
             pass
         if member_dict["should_welc"]:
             if member_dict["media_wel"]:
@@ -963,42 +938,30 @@ def user_button(update: Update, context: CallbackContext):
                     sql.set_clean_welcome(chat.id, sent.message_id)
 
     else:
-        query.answer(text="You're not allowed to do this!")
+        query.answer(text="Nút xác minh này không dành cho bạn!")
 
 
 WELC_HELP_TXT = (
-    "Your group's welcome/goodbye messages can be personalised in multiple ways. If you want the messages"
-    " to be individually generated, like the default welcome message is, you can use *these* variables:\n"
-    " • `{first}`*:* this represents the user's *first* name\n"
-    " • `{last}`*:* this represents the user's *last* name. Defaults to *first name* if user has no "
-    "last name.\n"
-    " • `{fullname}`*:* this represents the user's *full* name. Defaults to *first name* if user has no "
-    "last name.\n"
-    " • `{username}`*:* this represents the user's *username*. Defaults to a *mention* of the user's "
-    "first name if has no username.\n"
-    " • `{mention}`*:* this simply *mentions* a user - tagging them with their first name.\n"
-    " • `{id}`*:* this represents the user's *id*\n"
-    " • `{count}`*:* this represents the user's *member number*.\n"
-    " • `{chatname}`*:* this represents the *current chat name*.\n"
-    "\nEach variable MUST be surrounded by `{}` to be replaced.\n"
-    "Welcome messages also support markdown, so you can make any elements bold/italic/code/links. "
-    "Buttons are also supported, so you can make your welcomes look awesome with some nice intro "
-    "buttons.\n"
-    f"To create a button linking to your rules, use this: `[Rules](buttonurl://t.me/{dispatcher.bot.username}?start=group_id)`. "
-    "Simply replace `group_id` with your group's id, which can be obtained via /id, and you're good to "
-    "go. Note that group ids are usually preceded by a `-` sign; this is required, so please don't "
-    "remove it.\n"
-    "You can even set images/gifs/videos/voice messages as the welcome message by "
-    "replying to the desired media, and calling `/setwelcome`."
+    "Bạn có thể cá nhân hóa lời chào mừng và lời tạm biệt của nhóm bằng các biến sau:\n"
+    " • `{first}`*:* Tên (First name) của thành viên.\n"
+    " • `{last}`*:* Họ (Last name) của thành viên.\n"
+    " • `{fullname}`*:* Họ và tên đầy đủ của thành viên.\n"
+    " • `{username}`*:* Username của thành viên (nếu không có sẽ tự gắn thẻ tên).\n"
+    " • `{mention}`*:* Gắn thẻ (tag) trực tiếp thành viên.\n"
+    " • `{id}`*:* ID Telegram của thành viên.\n"
+    " • `{count}`*:* Thứ tự thành viên trong nhóm.\n"
+    " • `{chatname}`*:* Tên của nhóm hiện tại.\n"
+    "\nMỗi biến bắt buộc phải đặt trong dấu ngoặc nhọn `{}`.\n"
+    "Tin nhắn chào mừng hỗ trợ định dạng Markdown và nút bấm URL.\n"
+    f"Ví dụ tạo nút dẫn tới nội quy nhóm: `[Nội Quy](buttonurl://t.me/{dispatcher.bot.username}?start=group_id)` (thay `group_id` bằng ID nhóm lấy từ lệnh `/id`).\n"
+    "Bạn cũng có thể đặt ảnh/GIF/video/voice làm lời chào bằng cách reply vào phương tiện đó rồi gõ `/setwelcome`."
 )
 
 WELC_MUTE_HELP_TXT = (
-    "You can get the bot to mute new people who join your group and hence prevent spambots from flooding your group. "
-    "The following options are possible:\n"
-    "• `/welcomemute soft`*:* restricts new members from sending media for 24 hours.\n"
-    "• `/welcomemute strong`*:* mutes new members till they tap on a button thereby verifying they're human.\n"
-    "• `/welcomemute off`*:* turns off welcomemute.\n"
-    "*Note:* Strong mode kicks a user from the chat if they dont verify in 120seconds. They can always rejoin though"
+    "Tính năng xác minh thành viên mới giúp ngăn chặn bot spam tràn vào nhóm:\n"
+    "• `/welcomemute soft`*:* Hạn chế thành viên mới gửi ảnh/video/nhãn dán trong 24 giờ đầu.\n"
+    "• `/welcomemute strong`*:* Khóa nhắn tin của thành viên mới cho đến khi họ nhấn nút xác minh (trong vòng 120 giây, quá hạn sẽ tự mời khỏi nhóm).\n"
+    "• `/welcomemute off`*:* Tắt tính năng hạn chế thành viên mới."
 )
 
 
@@ -1014,18 +977,6 @@ def welcome_mute_help(update: Update, context: CallbackContext):
     )
 
 
-# TODO: get welcome data from group butler snap
-# def __import_data__(chat_id, data):
-#     welcome = data.get('info', {}).get('rules')
-#     welcome = welcome.replace('$username', '{username}')
-#     welcome = welcome.replace('$name', '{fullname}')
-#     welcome = welcome.replace('$id', '{id}')
-#     welcome = welcome.replace('$title', '{chatname}')
-#     welcome = welcome.replace('$surname', '{lastname}')
-#     welcome = welcome.replace('$rules', '{rules}')
-#     sql.set_custom_welcome(chat_id, welcome, sql.Types.TEXT)
-
-
 def __migrate__(old_chat_id, new_chat_id):
     sql.migrate_chat(old_chat_id, new_chat_id)
 
@@ -1034,29 +985,26 @@ def __chat_settings__(chat_id, user_id):
     welcome_pref = sql.get_welc_pref(chat_id)[0]
     goodbye_pref = sql.get_gdbye_pref(chat_id)[0]
     return (
-        "This chat has it's welcome preference set to `{}`.\n"
-        "It's goodbye preference is `{}`.".format(welcome_pref, goodbye_pref)
+        "Trạng thái chào mừng của nhóm: `{}`.\n"
+        "Trạng thái tạm biệt của nhóm: `{}`.".format(welcome_pref, goodbye_pref)
     )
 
 
 __help__ = """
-*Admins only:*
- ❍ /welcome <on/off>*:* enable/disable welcome messages.
- ❍ /welcome*:* shows current welcome settings.
- ❍ /welcome noformat*:* shows current welcome settings, without the formatting - useful to recycle your welcome messages!
- ❍ /goodbye*:* same usage and args as `/welcome`.
- ❍ /setwelcome <sometext>*:* set a custom welcome message. If used replying to media, uses that media.
- ❍ /setgoodbye <sometext>*:* set a custom goodbye message. If used replying to media, uses that media.
- ❍ /resetwelcome*:* reset to the default welcome message.
- ❍ /resetgoodbye*:* reset to the default goodbye message.
- ❍ /cleanwelcome <on/off>*:* On new member, try to delete the previous welcome message to avoid spamming the chat.
- ❍ /welcomemutehelp*:* gives information about welcome mutes.
- ❍ /cleanservice <on/off*:* deletes telegrams welcome/left service messages. 
- *Example:*
-user joined chat, user left chat.
-
-*Welcome markdown:* 
- ❍ /welcomehelp*:* view more formatting information for custom welcome/goodbye messages.
+*Chỉ dành cho Quản trị viên:*
+ ❍ /welcome <on/off>*:* Bật hoặc tắt tin nhắn chào mừng thành viên mới.
+ ❍ /welcome*:* Xem cài đặt lời chào mừng hiện tại.
+ ❍ /welcome noformat*:* Xem nội dung lời chào ở dạng thô không định dạng.
+ ❍ /goodbye <on/off>*:* Bật hoặc tắt tin nhắn tạm biệt khi thành viên rời nhóm.
+ ❍ /setwelcome <nội dung>*:* Thiết lập lời chào mừng tùy chỉnh (có thể reply ảnh/video/GIF).
+ ❍ /setgoodbye <nội dung>*:* Thiết lập lời tạm biệt tùy chỉnh.
+ ❍ /resetwelcome*:* Đặt lại lời chào mừng về mặc định.
+ ❍ /resetgoodbye*:* Đặt lại lời tạm biệt về mặc định.
+ ❍ /cleanwelcome <on/off>*:* Tự động xóa tin nhắn chào mừng cũ khi có thành viên mới vào để tránh loãng nhóm.
+ ❍ /welcomemute <off/soft/strong>*:* Bật/tắt chế độ xác minh thành viên mới.
+ ❍ /welcomemutehelp*:* Xem hướng dẫn chi tiết về chế độ xác minh thành viên mới.
+ ❍ /cleanservice <on/off>*:* Tự động xóa các thông báo hệ thống của Telegram (như *A đã tham gia nhóm*, *B đã rời nhóm*).
+ ❍ /welcomehelp*:* Xem hướng dẫn các biến định dạng lời chào và cách tạo nút bấm.
 """
 
 NEW_MEM_HANDLER = MessageHandler(
@@ -1113,7 +1061,7 @@ dispatcher.add_handler(CLEAN_SERVICE_HANDLER)
 dispatcher.add_handler(BUTTON_VERIFY_HANDLER)
 dispatcher.add_handler(WELCOME_MUTE_HELP)
 
-__mod_name__ = "Wᴇʟᴄᴏᴍᴇ"
+__mod_name__ = "Welcome"
 __command_list__ = []
 __handlers__ = [
     NEW_MEM_HANDLER,
