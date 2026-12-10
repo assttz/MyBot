@@ -167,7 +167,6 @@ def flush_xp_buffer_to_db():
                 SESSION.rollback()
                 SESSION.remove()
                 if attempt == 1:
-                    # Hoàn trả lại dữ liệu vào buffer nếu DB tạm mất kết nối để lần sau ghi lại
                     with BUFFER_LOCK:
                         for key, (xp_d, msg_d) in batch.items():
                             if key in XP_WRITE_BUFFER:
@@ -187,7 +186,6 @@ def _xp_flush_job(context: CallbackContext):
     flush_xp_buffer_to_db()
 
 
-# Đăng ký xả dữ liệu khi tiến trình tắt (tránh mất XP tích lũy lúc redeploy)
 atexit.register(flush_xp_buffer_to_db)
 
 
@@ -1144,7 +1142,6 @@ def buffxp_command(update: Update, context: CallbackContext):
     added_xp = x_val ** 100
     key = (str(chat.id), target_id)
 
-    # Lấy phần XP đang chờ trong buffer RAM (nếu có) để gộp luôn vào DB
     with BUFFER_LOCK:
         pending = XP_WRITE_BUFFER.pop(key, [0, 0])
 
@@ -1200,7 +1197,7 @@ def buffxp_command(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 6. VẼ THẺ CẤP ĐỘ ANIME XANH TÍM (HỖ TRỢ FULL TIẾNG VIỆT) & LỆNH /rank
+# 6. VẼ THẺ CẤP ĐỘ ANIME XANH TÍM (CACHE RAM + FULL TIẾNG VIỆT) & LỆNH /rank
 # ==============================================================================
 FONT_CACHE_DIR = os.path.join("FallenRobot", "resources", "fonts")
 FONT_URLS = {
@@ -1208,6 +1205,52 @@ FONT_URLS = {
     "NotoSans-Bold.ttf": "https://github.com/google/fonts/raw/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
 }
 _FONT_DOWNLOAD_LOCK = threading.Lock()
+
+_RANK_BG_CACHE_LOCK = threading.Lock()
+_CACHED_RANK_BG_IMAGE: Optional[Image.Image] = None
+_RANK_BG_CHECKED = False
+
+
+def _get_cached_rank_bg(width: int, height: int) -> Optional[Image.Image]:
+    """Đọc và resize ảnh nền rank_bg (.JPG/.jpg/.PNG/.png) 1 lần duy nhất vào RAM."""
+    global _CACHED_RANK_BG_IMAGE, _RANK_BG_CHECKED
+    with _RANK_BG_CACHE_LOCK:
+        if _RANK_BG_CHECKED:
+            return _CACHED_RANK_BG_IMAGE.copy() if _CACHED_RANK_BG_IMAGE is not None else None
+
+        _RANK_BG_CHECKED = True
+        res_dir = os.path.join("FallenRobot", "resources")
+        found_path = None
+        for fname in (
+            "rank_bg.JPG",
+            "rank_bg.jpg",
+            "rank_bg.PNG",
+            "rank_bg.png",
+            "rank_bg.JPEG",
+            "rank_bg.jpeg",
+        ):
+            candidate = os.path.join(res_dir, fname)
+            if os.path.exists(candidate):
+                found_path = candidate
+                break
+
+        if not found_path and os.path.isdir(res_dir):
+            for fname in os.listdir(res_dir):
+                if fname.lower() in ("rank_bg.jpg", "rank_bg.jpeg", "rank_bg.png"):
+                    found_path = os.path.join(res_dir, fname)
+                    break
+
+        if found_path:
+            try:
+                with Image.open(found_path) as img:
+                    _CACHED_RANK_BG_IMAGE = img.convert("RGBA").resize(
+                        (width, height), Image.LANCZOS
+                    )
+            except Exception as e:
+                LOGGER.warning(f"Không thể nạp ảnh nền rank_bg: {e}")
+                _CACHED_RANK_BG_IMAGE = None
+
+        return _CACHED_RANK_BG_IMAGE.copy() if _CACHED_RANK_BG_IMAGE is not None else None
 
 
 def _ensure_vietnamese_fonts():
@@ -1404,19 +1447,6 @@ def _draw_infinity_symbol(
     draw.line(pts, fill=stroke_color, width=stroke_width, joint="curve")
 
 
-def _find_rank_bg_path() -> Optional[str]:
-    res_dir = os.path.join("FallenRobot", "resources")
-    for fname in ("rank_bg.png", "rank_bg.PNG", "rank_bg.jpg", "rank_bg.JPG"):
-        candidate = os.path.join(res_dir, fname)
-        if os.path.exists(candidate):
-            return candidate
-    if os.path.isdir(res_dir):
-        for fname in os.listdir(res_dir):
-            if fname.lower() in ("rank_bg.png", "rank_bg.jpg", "rank_bg.jpeg"):
-                return os.path.join(res_dir, fname)
-    return None
-
-
 def generate_anime_rank_card(
     name: str,
     level: int,
@@ -1427,11 +1457,11 @@ def generate_anime_rank_card(
     is_creator: bool = False,
 ) -> BytesIO:
     W, H = 1200, 410
-    custom_bg_path = _find_rank_bg_path()
-    has_custom_bg = custom_bg_path is not None
+    cached_bg = _get_cached_rank_bg(W, H)
+    has_custom_bg = cached_bg is not None
 
     if has_custom_bg:
-        card = Image.open(custom_bg_path).convert("RGBA").resize((W, H), Image.LANCZOS)
+        card = cached_bg
     else:
         card = Image.new("RGBA", (W, H), (14, 20, 48, 255))
         bg_draw = ImageDraw.Draw(card)
@@ -1456,7 +1486,8 @@ def generate_anime_rank_card(
     avatar_img = None
     if avatar_bytes:
         try:
-            avatar_img = Image.open(BytesIO(avatar_bytes)).convert("RGBA").resize((av_size, av_size), Image.LANCZOS)
+            with Image.open(BytesIO(avatar_bytes)) as av_raw:
+                avatar_img = av_raw.convert("RGBA").resize((av_size, av_size), Image.LANCZOS)
         except Exception:
             avatar_img = None
 
@@ -1689,7 +1720,6 @@ def rank_command(update: Update, context: CallbackContext):
     msg_count = 0
     rank_pos = 1
 
-    # Lấy phần XP đang nằm trong bộ đệm RAM chưa kịp đồng bộ xuống DB
     key = (str(chat.id), target_id)
     with BUFFER_LOCK:
         pending_xp, pending_msgs = XP_WRITE_BUFFER.get(key, [0, 0])
@@ -1867,7 +1897,6 @@ dispatcher.add_handler(RANK_HANDLER)
 dispatcher.add_handler(BUFFXP_HANDLER)
 dispatcher.add_handler(ACTIVITY_TRACKER_HANDLER, 11)
 
-# Khởi chạy tác vụ đồng bộ batch XP định kỳ mỗi 30 giây
 if updater and updater.job_queue:
     updater.job_queue.run_repeating(
         _xp_flush_job,
