@@ -109,7 +109,6 @@ USER_SETTINGS = {}
 
 # Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh (lệnh vẫn chạy bình thường)
 HIDDEN_HELP = [
-    "afk",
     "blacklist_stickers",
     "cleaner",
     "currency_converter",
@@ -144,6 +143,7 @@ HIDDEN_HELP = [
 
 # Đổi tên hiển thị chuẩn (font chữ bình thường) cho các nút trong Trợ giúp & Lệnh
 CUSTOM_MOD_NAMES = {
+    "afk": "Afk",
     "antiflood": "Chống Spam",
     "admin": "Admins",
     "approve": "Whitelist",
