@@ -43,7 +43,6 @@ ENUM_FUNC_MAP = {
     sql.Types.AUDIO.value: dispatcher.bot.send_audio,
     sql.Types.VOICE.value: dispatcher.bot.send_voice,
     sql.Types.VIDEO.value: dispatcher.bot.send_video,
-    # sql.Types.VIDEO_NOTE.value: dispatcher.bot.send_video_note
 }
 
 
@@ -56,21 +55,21 @@ def list_handlers(update, context):
     if not conn is False:
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
-        filter_list = "*Filter in {}:*\n"
+        filter_list = "*Danh sách bộ lọc tại {}:*\n"
     else:
         chat_id = update.effective_chat.id
         if chat.type == "private":
-            chat_name = "Local filters"
-            filter_list = "*local filters:*\n"
+            chat_name = "tin nhắn riêng"
+            filter_list = "*Danh sách bộ lọc cá nhân:*\n"
         else:
             chat_name = chat.title
-            filter_list = "*Filters in {}*:\n"
+            filter_list = "*Danh sách bộ lọc tại {}:*\n"
 
     all_handlers = sql.get_chat_triggers(chat_id)
 
     if not all_handlers:
         send_message(
-            update.effective_message, "No filters saved in {}!".format(chat_name)
+            update.effective_message, "Chưa có bộ lọc nào được lưu tại {}!".format(chat_name)
         )
         return
 
@@ -100,9 +99,7 @@ def filters(update, context):
     chat = update.effective_chat
     user = update.effective_user
     msg = update.effective_message
-    args = msg.text.split(
-        None, 1
-    )  # use python's maxsplit to separate Cmd, keyword, and reply_text
+    args = msg.text.split(None, 1)
 
     conn = connected(context.bot, update, chat, user.id)
     if not conn is False:
@@ -111,14 +108,14 @@ def filters(update, context):
     else:
         chat_id = update.effective_chat.id
         if chat.type == "private":
-            chat_name = "local filters"
+            chat_name = "tin nhắn riêng"
         else:
             chat_name = chat.title
 
     if not msg.reply_to_message and len(args) < 2:
         send_message(
             update.effective_message,
-            "Please provide keyboard keyword for this filter to reply with!",
+            "Vui lòng nhập từ khóa và nội dung phản hồi cho bộ lọc này!",
         )
         return
 
@@ -126,7 +123,7 @@ def filters(update, context):
         if len(args) < 2:
             send_message(
                 update.effective_message,
-                "Please provide keyword for this filter to reply with!",
+                "Vui lòng nhập từ khóa kích hoạt cho bộ lọc này!",
             )
             return
         else:
@@ -135,20 +132,15 @@ def filters(update, context):
         extracted = split_quotes(args[1])
         if len(extracted) < 1:
             return
-        # set trigger -> lower, so as to avoid adding duplicate filters with different cases
         keyword = extracted[0].lower()
 
-    # Add the filter
-    # Note: perhaps handlers can be removed somehow using sql.get_chat_filters
     for handler in dispatcher.handlers.get(HANDLER_GROUP, []):
         if handler.filters == (keyword, chat_id):
             dispatcher.remove_handler(handler, HANDLER_GROUP)
 
     text, file_type, file_id = get_filter_type(msg)
     if not msg.reply_to_message and len(extracted) >= 2:
-        offset = len(extracted[1]) - len(
-            msg.text
-        )  # set correct offset relative to command + notename
+        offset = len(extracted[1]) - len(msg.text)
         text, buttons = button_markdown_parser(
             extracted[1], entities=msg.parse_entities(), offset=offset
         )
@@ -156,7 +148,7 @@ def filters(update, context):
         if not text:
             send_message(
                 update.effective_message,
-                "There is no note message - You can't JUST have buttons, you need a message to go with it!",
+                "Thiếu nội dung văn bản — bạn không thể chỉ tạo nút bấm mà không có nội dung đi kèm!",
             )
             return
 
@@ -167,9 +159,7 @@ def filters(update, context):
             text_to_parsing = msg.reply_to_message.caption
         else:
             text_to_parsing = ""
-        offset = len(
-            text_to_parsing
-        )  # set correct offset relative to command + notename
+        offset = len(text_to_parsing)
         text, buttons = button_markdown_parser(
             text_to_parsing, entities=msg.parse_entities(), offset=offset
         )
@@ -178,7 +168,7 @@ def filters(update, context):
     elif not text and not file_type:
         send_message(
             update.effective_message,
-            "Please provide keyword for this filter reply with!",
+            "Vui lòng nhập nội dung phản hồi cho bộ lọc này!",
         )
         return
 
@@ -189,9 +179,7 @@ def filters(update, context):
             text_to_parsing = msg.reply_to_message.caption
         else:
             text_to_parsing = ""
-        offset = len(
-            text_to_parsing
-        )  # set correct offset relative to command + notename
+        offset = len(text_to_parsing)
         text, buttons = button_markdown_parser(
             text_to_parsing, entities=msg.parse_entities(), offset=offset
         )
@@ -199,22 +187,20 @@ def filters(update, context):
         if (msg.reply_to_message.text or msg.reply_to_message.caption) and not text:
             send_message(
                 update.effective_message,
-                "There is no note message - You can't JUST have buttons, you need a message to go with it!",
+                "Thiếu nội dung văn bản — bạn không thể chỉ tạo nút bấm mà không có nội dung đi kèm!",
             )
             return
 
     else:
-        send_message(update.effective_message, "Invalid filter!")
+        send_message(update.effective_message, "Cú pháp bộ lọc không hợp lệ!")
         return
 
     add = addnew_filter(update, chat_id, keyword, text, file_type, file_id, buttons)
-    # This is an old method
-    # sql.add_filter(chat_id, keyword, content, is_sticker, is_document, is_image, is_audio, is_voice, is_video, buttons)
 
     if add is True:
         send_message(
             update.effective_message,
-            "Saved filter '{}' in *{}*!".format(keyword, chat_name),
+            "Đã lưu bộ lọc '{}' tại *{}*!".format(keyword, chat_name),
             parse_mode=telegram.ParseMode.MARKDOWN,
         )
     raise DispatcherHandlerStop
@@ -235,39 +221,39 @@ def stop_filter(update, context):
     else:
         chat_id = update.effective_chat.id
         if chat.type == "private":
-            chat_name = "Local filters"
+            chat_name = "tin nhắn riêng"
         else:
             chat_name = chat.title
 
     if len(args) < 2:
-        send_message(update.effective_message, "What should i stop?")
+        send_message(update.effective_message, "Vui lòng nhập tên bộ lọc bạn muốn dừng!")
         return
 
     chat_filters = sql.get_chat_triggers(chat_id)
 
     if not chat_filters:
-        send_message(update.effective_message, "No filters active here!")
+        send_message(update.effective_message, "Hiện không có bộ lọc nào đang hoạt động tại đây!")
         return
 
     for keyword in chat_filters:
-        if keyword == args[1]:
-            sql.remove_filter(chat_id, args[1])
+        if keyword == args[1].lower():
+            sql.remove_filter(chat_id, keyword)
             send_message(
                 update.effective_message,
-                "Okay, I'll stop replying to that filter in *{}*.".format(chat_name),
+                "Đã tắt bộ lọc `{}` tại *{}*.".format(keyword, chat_name),
                 parse_mode=telegram.ParseMode.MARKDOWN,
             )
             raise DispatcherHandlerStop
 
     send_message(
         update.effective_message,
-        "That's not a filter - Click: /filters to get currently active filters.",
+        "Không tìm thấy bộ lọc này — dùng lệnh /filters để xem danh sách các bộ lọc hiện có.",
     )
 
 
 def reply_filter(update, context):
-    chat = update.effective_chat  # type: Optional[Chat]
-    message = update.effective_message  # type: Optional[Message]
+    chat = update.effective_chat
+    message = update.effective_message
 
     if not update.effective_user or update.effective_user.id == 777000:
         return
@@ -321,7 +307,7 @@ def reply_filter(update, context):
                             ):
                                 context.bot.send_message(
                                     chat.id,
-                                    "Message couldn't be sent, Is the sticker id valid?",
+                                    "Không thể gửi tin nhắn, ID nhãn dán (sticker) không hợp lệ.",
                                 )
                                 return
                             else:
@@ -415,7 +401,7 @@ def reply_filter(update, context):
                     except BadRequest:
                         send_message(
                             message,
-                            "I don't have the permission to send the content of the filter.",
+                            "Tôi không có quyền gửi nội dung của bộ lọc này.",
                         )
                 else:
                     try:
@@ -430,7 +416,7 @@ def reply_filter(update, context):
                     except BadRequest:
                         send_message(
                             message,
-                            "I don't have the permission to send the content of the filter.",
+                            "Tôi không có quyền gửi nội dung của bộ lọc này.",
                         )
                 break
             else:
@@ -464,9 +450,8 @@ def reply_filter(update, context):
                             try:
                                 send_message(
                                     update.effective_message,
-                                    "You seem to be trying to use an unsupported url protocol. "
-                                    "Telegram doesn't support buttons for some protocols, such as tg://. Please try "
-                                    "again...",
+                                    "Đường dẫn (URL) sử dụng giao thức không được hỗ trợ. "
+                                    "Telegram không hỗ trợ nút bấm cho một số giao thức như tg://. Vui lòng thử lại.",
                                 )
                             except BadRequest as excp:
                                 LOGGER.exception("Error in filters: " + excp.message)
@@ -485,7 +470,7 @@ def reply_filter(update, context):
                             try:
                                 send_message(
                                     update.effective_message,
-                                    "This message couldn't be sent as it's incorrectly formatted.",
+                                    "Không thể gửi tin nhắn này do lỗi định dạng.",
                                 )
                             except BadRequest as excp:
                                 LOGGER.exception("Error in filters: " + excp.message)
@@ -499,7 +484,6 @@ def reply_filter(update, context):
                             )
 
                 else:
-                    # LEGACY - all new filters will have has_markdown set to True.
                     try:
                         send_message(update.effective_message, filt.reply)
                     except BadRequest as excp:
@@ -513,21 +497,21 @@ def rmall_filters(update, context):
     member = chat.get_member(user.id)
     if member.status != "creator" and user.id not in DRAGONS:
         update.effective_message.reply_text(
-            "Only the chat owner can clear all notes at once."
+            "Chỉ chủ nhóm mới có quyền xóa toàn bộ bộ lọc cùng lúc."
         )
     else:
         buttons = InlineKeyboardMarkup(
             [
                 [
                     InlineKeyboardButton(
-                        text="sᴛᴏᴘ ᴀʟʟ ғɪʟᴛᴇʀs", callback_data="filters_rmall"
+                        text="Xóa tất cả bộ lọc", callback_data="filters_rmall"
                     )
                 ],
-                [InlineKeyboardButton(text="ᴄᴀɴᴄᴇʟ", callback_data="filters_cancel")],
+                [InlineKeyboardButton(text="Hủy", callback_data="filters_cancel")],
             ]
         )
         update.effective_message.reply_text(
-            f"Are you sure you would like to stop ALL filters in {chat.title}? This action cannot be undone.",
+            f"Bạn có chắc chắn muốn xóa TOÀN BỘ bộ lọc trong nhóm {chat.title} không? Hành động này không thể hoàn tác.",
             reply_markup=buttons,
             parse_mode=ParseMode.MARKDOWN,
         )
@@ -542,7 +526,7 @@ def rmall_callback(update, context):
         if member.status == "creator" or query.from_user.id in DRAGONS:
             allfilters = sql.get_chat_triggers(chat.id)
             if not allfilters:
-                msg.edit_text("No filters in this chat, nothing to stop!")
+                msg.edit_text("Nhóm này hiện không có bộ lọc nào để xóa!")
                 return
 
             count = 0
@@ -554,27 +538,27 @@ def rmall_callback(update, context):
             for i in filterlist:
                 sql.remove_filter(chat.id, i)
 
-            msg.edit_text(f"Cleaned {count} filters in {chat.title}")
+            msg.edit_text(f"Đã xóa toàn bộ {count} bộ lọc trong nhóm {chat.title}.")
 
         if member.status == "administrator":
-            query.answer("Only owner of the chat can do this.")
+            query.answer("Chỉ chủ nhóm mới có thể thực hiện thao tác này.")
 
         if member.status == "member":
-            query.answer("You need to be admin to do this.")
+            query.answer("Bạn cần là Quản trị viên để thực hiện thao tác này.")
     elif query.data == "filters_cancel":
         if member.status == "creator" or query.from_user.id in DRAGONS:
-            msg.edit_text("Clearing of all filters has been cancelled.")
+            msg.edit_text("Đã hủy thao tác xóa toàn bộ bộ lọc.")
             return
         if member.status == "administrator":
-            query.answer("Only owner of the chat can do this.")
+            query.answer("Chỉ chủ nhóm mới có thể thực hiện thao tác này.")
         if member.status == "member":
-            query.answer("You need to be admin to do this.")
+            query.answer("Bạn cần là Quản trị viên để thực hiện thao tác này.")
 
 
 # NOT ASYNC NOT A HANDLER
 def get_exception(excp, filt, chat):
     if excp.message == "Unsupported url protocol":
-        return "You seem to be trying to use the URL protocol which is not supported. Telegram does not support key for multiple protocols, such as tg: //. Please try again!"
+        return "Đường dẫn (URL) sử dụng giao thức không được hỗ trợ. Telegram không hỗ trợ nút bấm cho một số giao thức như tg://. Vui lòng thử lại!"
     elif excp.message == "Reply message not found":
         return "noreply"
     else:
@@ -582,15 +566,15 @@ def get_exception(excp, filt, chat):
         LOGGER.exception(
             "Could not parse filter %s in chat %s", str(filt.keyword), str(chat.id)
         )
-        return "This data could not be sent because it is incorrectly formatted."
+        return "Không thể gửi dữ liệu này vì bị sai định dạng."
 
 
 # NOT ASYNC NOT A HANDLER
 def addnew_filter(update, chat_id, keyword, text, file_type, file_id, buttons):
     msg = update.effective_message
     totalfilt = sql.get_chat_triggers(chat_id)
-    if len(totalfilt) >= 150:  # Idk why i made this like function....
-        msg.reply_text("This group has reached its max filters limit of 150.")
+    if len(totalfilt) >= 150:
+        msg.reply_text("Nhóm này đã đạt giới hạn tối đa 150 bộ lọc.")
         return False
     else:
         sql.new_add_filter(chat_id, keyword, text, file_type, file_id, buttons)
@@ -598,11 +582,10 @@ def addnew_filter(update, chat_id, keyword, text, file_type, file_id, buttons):
 
 
 def __stats__():
-    return "• {} filters, across {} chats.".format(sql.num_filters(), sql.num_chats())
+    return "• {} bộ lọc, trên tổng số {} nhóm chat.".format(sql.num_filters(), sql.num_chats())
 
 
 def __import_data__(chat_id, data):
-    # set chat filters
     filters = data.get("filters", {})
     for trigger in filters:
         sql.add_to_blacklist(chat_id, trigger)
@@ -614,37 +597,30 @@ def __migrate__(old_chat_id, new_chat_id):
 
 def __chat_settings__(chat_id, user_id):
     cust_filters = sql.get_chat_triggers(chat_id)
-    return "There are `{}` custom filters here.".format(len(cust_filters))
+    return "Hiện có `{}` bộ lọc tùy chỉnh trong nhóm.".format(len(cust_filters))
 
 
 __help__ = """
+ ❍ /filters*:* Xem danh sách tất cả các bộ lọc đang hoạt động trong nhóm.
 
- ❍ /filters*:* List all active filters saved in the chat.
+*Chỉ dành cho Quản trị viên:*
+ ❍ /filter <từ khóa> <nội dung phản hồi>*:* Thêm một bộ lọc mới. Bot sẽ tự động trả lời bằng nội dung đã cài đặt mỗi khi có người nhắc đến từ khóa đó. Nếu bạn reply vào một nhãn dán (sticker) kèm từ khóa, bot sẽ trả lời bằng nhãn dán đó.
+   • *Lưu ý:* Mọi từ khóa bộ lọc đều được lưu ở dạng chữ thường. Nếu từ khóa là một cụm từ hoặc cả câu, hãy đặt trong dấu ngoặc kép (ví dụ: `/filter "xin chào" Chào mừng bạn đến với nhóm!`).
+   • Có thể ngăn cách nhiều câu trả lời bằng ký hiệu `%%%` để bot chọn ngẫu nhiên:
+   *Ví dụ:*
+   `/filter "chào"
+   Xin chào bạn!
+   %%%
+   Chào buổi tốt lành!
+   %%%
+   Rất vui được gặp bạn!`
+ ❍ /stop <từ khóa>*:* Tắt và xóa bộ lọc tương ứng.
 
-*Admin only:*
- ❍ /filter <keyword> <reply message>*:* Add a filter to this chat. The bot will now reply that message whenever 'keyword'\
-is mentioned. If you reply to a sticker with a keyword, the bot will reply with that sticker. NOTE: all filter \
-keywords are in lowercase. If you want your keyword to be a sentence, use quotes. eg: /filter "hey there" How you \
-doin?
- Separate diff replies by `%%%` to get random replies
- *Example:* 
- `/filter "filtername"
- Reply 1
- %%%
- Reply 2
- %%%
- Reply 3`
- ❍ /stop <filter keyword>*:* Stop that filter.
-
-*Chat creator only:*
- ❍ /removeallfilters*:* Remove all chat filters at once.
-
-*Note*: Filters also support markdown formatters like: {first}, {last} etc.. and buttons.
-Check ❍ /markdownhelp to know more!
-
+*Chỉ dành cho Chủ nhóm:*
+ ❍ /removeallfilters*:* Xóa toàn bộ bộ lọc của nhóm cùng lúc.
 """
 
-__mod_name__ = "Fɪʟᴛᴇʀs"
+__mod_name__ = "Filters"
 
 FILTER_HANDLER = CommandHandler("filter", filters, run_async=True)
 STOP_HANDLER = CommandHandler("stop", stop_filter, run_async=True)
