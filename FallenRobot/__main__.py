@@ -4,12 +4,9 @@ import json
 import re
 import time
 import traceback
-from platform import python_version as y
 from sys import argv
 
-from pyrogram import __version__ as pyrover
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
-from telegram import __version__ as telever
 from telegram.error import (
     BadRequest,
     ChatMigrated,
@@ -27,15 +24,12 @@ from telegram.ext import (
 )
 from telegram.ext.dispatcher import DispatcherHandlerStop
 from telegram.utils.helpers import escape_markdown
-from telethon import __version__ as tlhver
 
 import FallenRobot.modules.sql.users_sql as sql
 from FallenRobot import (
     BOT_NAME,
-    BOT_USERNAME,
     LOGGER,
     OWNER_ID,
-    START_IMG,
     SUPPORT_CHAT,
     TOKEN,
     StartTime,
@@ -187,7 +181,6 @@ if not IMPORTED:
         ):
             HELPABLE[imported_module.__mod_name__.lower()] = imported_module
 
-        # Chats to migrate on chat_migrated events
         if hasattr(imported_module, "__migrate__"):
             MIGRATEABLE.append(imported_module)
 
@@ -210,7 +203,6 @@ if not IMPORTED:
             USER_SETTINGS[imported_module.__mod_name__.lower()] = imported_module
 
 
-# do not async
 def send_help(chat_id, text, keyboard=None):
     if not keyboard:
         keyboard = build_help_keyboard(0)
@@ -243,7 +235,9 @@ def start(update: Update, context: CallbackContext):
                 )
 
             elif args[0].lower() == "markdownhelp":
-                IMPORTED["exᴛʀᴀs"].markdown_help_sender(update)
+                extras_mod = IMPORTED.get("extras") or IMPORTED.get("exᴛʀᴀs")
+                if extras_mod:
+                    extras_mod.markdown_help_sender(update)
             elif args[0].lower().startswith("stngs_"):
                 match = re.match("stngs_(.*)", args[0].lower())
                 chat = dispatcher.bot.getChat(match.group(1))
@@ -271,7 +265,10 @@ def start(update: Update, context: CallbackContext):
 
 
 def error_handler(update, context):
-    """Log the error and send a telegram message to notify the developer."""
+    """Ghi log lỗi và gửi thông báo về OWNER_ID (bỏ qua lỗi mạng tạm thời)."""
+    if isinstance(context.error, (TimedOut, NetworkError)):
+        return
+
     LOGGER.error(msg="Exception while handling an update:", exc_info=context.error)
 
     tb_list = traceback.format_exception(
@@ -279,41 +276,43 @@ def error_handler(update, context):
     )
     tb = "".join(tb_list)
 
+    update_str = (
+        json.dumps(update.to_dict(), indent=2, ensure_ascii=False)
+        if update
+        else "None"
+    )
     message = (
         "Đã xảy ra lỗi trong quá trình xử lý cập nhật:\n"
         "<pre>update = {}</pre>\n\n"
         "<pre>{}</pre>"
     ).format(
-        html.escape(json.dumps(update.to_dict(), indent=2, ensure_ascii=False)),
+        html.escape(update_str),
         html.escape(tb),
     )
 
     if len(message) >= 4096:
         message = message[:4096]
-    context.bot.send_message(chat_id=OWNER_ID, text=message, parse_mode=ParseMode.HTML)
+    try:
+        context.bot.send_message(chat_id=OWNER_ID, text=message, parse_mode=ParseMode.HTML)
+    except Exception:
+        pass
 
 
-# for test purposes
 def error_callback(update: Update, context: CallbackContext):
     error = context.error
     try:
         raise error
     except Unauthorized:
-        print("no nono1")
-        print(error)
-    except BadRequest:
-        print("no nono2")
-        print("BadRequest caught")
-        print(error)
-    except TimedOut:
-        print("no nono3")
-    except NetworkError:
-        print("no nono4")
+        LOGGER.debug(f"Unauthorized error: {error}")
+    except BadRequest as e:
+        LOGGER.debug(f"BadRequest caught: {e}")
+    except (TimedOut, NetworkError):
+        # Bỏ qua lỗi rớt kết nối mạng tạm thời từ Telegram API để không spam log
+        pass
     except ChatMigrated as err:
-        print("no nono5")
-        print(err)
-    except TelegramError:
-        print(error)
+        LOGGER.info(f"Chat migrated to: {err}")
+    except TelegramError as e:
+        LOGGER.warning(f"TelegramError: {e}")
 
 
 def help_button(update, context):
@@ -322,8 +321,6 @@ def help_button(update, context):
     prev_match = re.match(r"help_prev\((.+?)\)", query.data)
     next_match = re.match(r"help_next\((.+?)\)", query.data)
     back_match = re.match(r"help_back", query.data)
-
-    print(query.message.chat.id)
 
     try:
         if mod_match:
@@ -499,7 +496,6 @@ def get_help(update: Update, context: CallbackContext):
     chat = update.effective_chat
     args = update.effective_message.text.split(None, 1)
 
-    # Nếu gõ /help trong nhóm chat (áp dụng cho cả Admin và thành viên)
     if chat.type != chat.PRIVATE:
         update.effective_message.reply_text(
             "Vui lòng sử dụng lệnh ở chat cá nhân"
@@ -644,7 +640,6 @@ def settings_button(update: Update, context: CallbackContext):
                 ),
             )
 
-        # ensure no spinny white circle
         bot.answer_callback_query(query.id)
         query.message.delete()
     except BadRequest as excp:
@@ -661,7 +656,6 @@ def get_settings(update: Update, context: CallbackContext):
     user = update.effective_user
     msg = update.effective_message
 
-    # ONLY send settings in PM
     if chat.type != chat.PRIVATE:
         if is_user_admin(chat, user.id):
             text = "Nhấn vào đây để mở bảng cài đặt của nhóm này và của riêng bạn."
