@@ -134,7 +134,7 @@ def unrestr_members(
 def locktypes(update, context):
     update.effective_message.reply_text(
         "\n • ".join(
-            ["Locks available: "]
+            ["Danh sách các mục có thể khóa:"]
             + sorted(list(LOCK_TYPES) + list(LOCK_CHAT_RESTRICTION))
         )
     )
@@ -161,28 +161,30 @@ def lock(update, context) -> str:
                     chat = dispatcher.bot.getChat(conn)
                     chat_id = conn
                     chat_name = chat.title
-                    text = "Locked {} for non-admins in {}!".format(ltype, chat_name)
+                    text = "Đã khóa `{}` đối với thành viên trong nhóm {}!".format(
+                        ltype, chat_name
+                    )
                 else:
                     if update.effective_message.chat.type == "private":
                         send_message(
                             update.effective_message,
-                            "This command is meant to use in group not in PM",
+                            "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
                         )
                         return ""
                     chat = update.effective_chat
                     chat_id = update.effective_chat.id
                     chat_name = update.effective_message.chat.title
-                    text = "Locked {} for non-admins!".format(ltype)
+                    text = "Đã khóa `{}` đối với thành viên!".format(ltype)
                 sql.update_lock(chat.id, ltype, locked=True)
                 send_message(update.effective_message, text, parse_mode="markdown")
 
                 return (
                     "<b>{}:</b>"
                     "\n#LOCK"
-                    "\n<b>Admin:</b> {}"
-                    "\nLocked <code>{}</code>.".format(
+                    "\n<b>Quản trị viên:</b> {}"
+                    "\nĐã khóa <code>{}</code>.".format(
                         html.escape(chat.title),
-                        mention_html(user.id, user.first_name),
+                        mention_html(user.id, html.escape(user.first_name)),
                         ltype,
                     )
                 )
@@ -194,20 +196,20 @@ def lock(update, context) -> str:
                     chat = dispatcher.bot.getChat(conn)
                     chat_id = conn
                     chat_name = chat.title
-                    text = "Locked {} for all non-admins in {}!".format(
+                    text = "Đã khóa quyền `{}` đối với tất cả thành viên trong nhóm {}!".format(
                         ltype, chat_name
                     )
                 else:
                     if update.effective_message.chat.type == "private":
                         send_message(
                             update.effective_message,
-                            "This command is meant to use in group not in PM",
+                            "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
                         )
                         return ""
                     chat = update.effective_chat
                     chat_id = update.effective_chat.id
                     chat_name = update.effective_message.chat.title
-                    text = "Locked {} for all non-admins!".format(ltype)
+                    text = "Đã khóa quyền `{}` đối với tất cả thành viên!".format(ltype)
 
                 current_permission = context.bot.getChat(chat_id).permissions
                 context.bot.set_chat_permissions(
@@ -222,10 +224,10 @@ def lock(update, context) -> str:
                 return (
                     "<b>{}:</b>"
                     "\n#Permission_LOCK"
-                    "\n<b>Admin:</b> {}"
-                    "\nLocked <code>{}</code>.".format(
+                    "\n<b>Quản trị viên:</b> {}"
+                    "\nĐã khóa quyền <code>{}</code>.".format(
                         html.escape(chat.title),
-                        mention_html(user.id, user.first_name),
+                        mention_html(user.id, html.escape(user.first_name)),
                         ltype,
                     )
                 )
@@ -233,15 +235,15 @@ def lock(update, context) -> str:
             else:
                 send_message(
                     update.effective_message,
-                    "What are you trying to lock...? Try /locktypes for the list of lockables",
+                    "Mục bạn nhập không hợp lệ! Dùng lệnh /locktypes để xem danh sách các mục có thể khóa.",
                 )
         else:
-            send_message(update.effective_message, "What are you trying to lock...?")
+            send_message(update.effective_message, "Vui lòng nhập mục bạn muốn khóa!")
 
     else:
         send_message(
             update.effective_message,
-            "I am not administrator or haven't got enough rights.",
+            "Tôi không phải là Quản trị viên hoặc chưa được cấp đủ quyền hạn.",
         )
 
     return ""
@@ -265,27 +267,29 @@ def unlock(update, context) -> str:
                     chat = dispatcher.bot.getChat(conn)
                     chat_id = conn
                     chat_name = chat.title
-                    text = "Unlocked {} for everyone in {}!".format(ltype, chat_name)
+                    text = "Đã mở khóa `{}` cho mọi người trong nhóm {}!".format(
+                        ltype, chat_name
+                    )
                 else:
                     if update.effective_message.chat.type == "private":
                         send_message(
                             update.effective_message,
-                            "This command is meant to use in group not in PM",
+                            "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
                         )
                         return ""
                     chat = update.effective_chat
                     chat_id = update.effective_chat.id
                     chat_name = update.effective_message.chat.title
-                    text = "Unlocked {} for everyone!".format(ltype)
+                    text = "Đã mở khóa `{}` cho mọi người!".format(ltype)
                 sql.update_lock(chat.id, ltype, locked=False)
                 send_message(update.effective_message, text, parse_mode="markdown")
                 return (
                     "<b>{}:</b>"
                     "\n#UNLOCK"
-                    "\n<b>Admin:</b> {}"
-                    "\nUnlocked <code>{}</code>.".format(
+                    "\n<b>Quản trị viên:</b> {}"
+                    "\nĐã mở khóa <code>{}</code>.".format(
                         html.escape(chat.title),
-                        mention_html(user.id, user.first_name),
+                        mention_html(user.id, html.escape(user.first_name)),
                         ltype,
                     )
                 )
@@ -297,27 +301,29 @@ def unlock(update, context) -> str:
                     chat = dispatcher.bot.getChat(conn)
                     chat_id = conn
                     chat_name = chat.title
-                    text = "Unlocked {} for everyone in {}!".format(ltype, chat_name)
+                    text = "Đã mở khóa quyền `{}` cho mọi người trong nhóm {}!".format(
+                        ltype, chat_name
+                    )
                 else:
                     if update.effective_message.chat.type == "private":
                         send_message(
                             update.effective_message,
-                            "This command is meant to use in group not in PM",
+                            "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
                         )
                         return ""
                     chat = update.effective_chat
                     chat_id = update.effective_chat.id
                     chat_name = update.effective_message.chat.title
-                    text = "Unlocked {} for everyone!".format(ltype)
+                    text = "Đã mở khóa quyền `{}` cho mọi người!".format(ltype)
 
                 can_change_info = chat.get_member(context.bot.id).can_change_info
                 if not can_change_info:
                     send_message(
                         update.effective_message,
-                        "I don't have permission to change group info.",
+                        "Tôi không có quyền thay đổi thông tin nhóm.",
                         parse_mode="markdown",
                     )
-                    return
+                    return ""
 
                 current_permission = context.bot.getChat(chat_id).permissions
                 context.bot.set_chat_permissions(
@@ -333,29 +339,29 @@ def unlock(update, context) -> str:
                 return (
                     "<b>{}:</b>"
                     "\n#UNLOCK"
-                    "\n<b>Admin:</b> {}"
-                    "\nUnlocked <code>{}</code>.".format(
+                    "\n<b>Quản trị viên:</b> {}"
+                    "\nĐã mở khóa quyền <code>{}</code>.".format(
                         html.escape(chat.title),
-                        mention_html(user.id, user.first_name),
+                        mention_html(user.id, html.escape(user.first_name)),
                         ltype,
                     )
                 )
             else:
                 send_message(
                     update.effective_message,
-                    "What are you trying to unlock...? Try /locktypes for the list of lockables.",
+                    "Mục bạn nhập không hợp lệ! Dùng lệnh /locktypes để xem danh sách các mục có thể mở khóa.",
                 )
 
         else:
-            send_message(update.effective_message, "What are you trying to unlock...?")
+            send_message(update.effective_message, "Vui lòng nhập mục bạn muốn mở khóa!")
 
     return ""
 
 
 @user_not_admin
 def del_lockables(update, context):
-    chat = update.effective_chat  # type: Optional[Chat]
-    message = update.effective_message  # type: Optional[Message]
+    chat = update.effective_chat
+    message = update.effective_message
     user = update.effective_user
     if is_approved(chat.id, user.id):
         return
@@ -421,15 +427,14 @@ def del_lockables(update, context):
                         if not is_bot_admin(chat, context.bot.id):
                             send_message(
                                 update.effective_message,
-                                "I see a bot and I've been told to stop them from joining..."
-                                "but I'm not admin!",
+                                "Phát hiện có bot mới được thêm vào nhóm nhưng tôi không có quyền Quản trị viên để chặn!",
                             )
                             return
 
-                        chat.kick_member(new_mem.id)
+                        chat.ban_member(new_mem.id)
                         send_message(
                             update.effective_message,
-                            "Only admins are allowed to add bots in this chat! Get outta here.",
+                            "Chỉ Quản trị viên mới được phép thêm bot vào nhóm này!",
                         )
                         break
             else:
@@ -450,25 +455,24 @@ def build_lock_message(chat_id):
     locklist = []
     permslist = []
     if locks:
-        res += "*" + "These are the current locks in this Chat:" + "*"
-        if locks:
-            locklist.append("sticker = `{}`".format(locks.sticker))
-            locklist.append("audio = `{}`".format(locks.audio))
-            locklist.append("voice = `{}`".format(locks.voice))
-            locklist.append("document = `{}`".format(locks.document))
-            locklist.append("video = `{}`".format(locks.video))
-            locklist.append("contact = `{}`".format(locks.contact))
-            locklist.append("photo = `{}`".format(locks.photo))
-            locklist.append("gif = `{}`".format(locks.gif))
-            locklist.append("url = `{}`".format(locks.url))
-            locklist.append("bots = `{}`".format(locks.bots))
-            locklist.append("forward = `{}`".format(locks.forward))
-            locklist.append("game = `{}`".format(locks.game))
-            locklist.append("location = `{}`".format(locks.location))
-            locklist.append("rtl = `{}`".format(locks.rtl))
-            locklist.append("button = `{}`".format(locks.button))
-            locklist.append("egame = `{}`".format(locks.egame))
-            locklist.append("inline = `{}`".format(locks.inline))
+        res += "*Trạng thái các mục khóa hiện tại trong nhóm:*"
+        locklist.append("sticker = `{}`".format(locks.sticker))
+        locklist.append("audio = `{}`".format(locks.audio))
+        locklist.append("voice = `{}`".format(locks.voice))
+        locklist.append("document = `{}`".format(locks.document))
+        locklist.append("video = `{}`".format(locks.video))
+        locklist.append("contact = `{}`".format(locks.contact))
+        locklist.append("photo = `{}`".format(locks.photo))
+        locklist.append("gif = `{}`".format(locks.gif))
+        locklist.append("url = `{}`".format(locks.url))
+        locklist.append("bots = `{}`".format(locks.bots))
+        locklist.append("forward = `{}`".format(locks.forward))
+        locklist.append("game = `{}`".format(locks.game))
+        locklist.append("location = `{}`".format(locks.location))
+        locklist.append("rtl = `{}`".format(locks.rtl))
+        locklist.append("button = `{}`".format(locks.button))
+        locklist.append("egame = `{}`".format(locks.egame))
+        locklist.append("inline = `{}`".format(locks.inline))
     permissions = dispatcher.bot.get_chat(chat_id).permissions
     permslist.append("messages = `{}`".format(permissions.can_send_messages))
     permslist.append("media = `{}`".format(permissions.can_send_media_messages))
@@ -480,12 +484,10 @@ def build_lock_message(chat_id):
     permslist.append("pin = `{}`".format(permissions.can_pin_messages))
 
     if locklist:
-        # Ordering lock list
         locklist.sort()
-        # Building lock list string
         for x in locklist:
             res += "\n • {}".format(x)
-    res += "\n\n*" + "These are the current chat permissions:" + "*"
+    res += "\n\n*Quyền hạn hiện tại của thành viên trong nhóm:*"
     for x in permslist:
         res += "\n • {}".format(x)
     return res
@@ -494,7 +496,7 @@ def build_lock_message(chat_id):
 @user_admin
 @typing_action
 def list_locks(update, context):
-    chat = update.effective_chat  # type: Optional[Chat]
+    chat = update.effective_chat
     user = update.effective_user
 
     # Connection check
@@ -506,7 +508,7 @@ def list_locks(update, context):
         if update.effective_message.chat.type == "private":
             send_message(
                 update.effective_message,
-                "This command is meant to use in group not in PM",
+                "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat = update.effective_chat
@@ -514,7 +516,10 @@ def list_locks(update, context):
 
     res = build_lock_message(chat.id)
     if conn:
-        res = res.replace("Locks in", "*{}*".format(chat_name))
+        res = res.replace(
+            "Trạng thái các mục khóa hiện tại trong nhóm:",
+            f"Trạng thái các mục khóa hiện tại tại *{chat_name}*:",
+        )
 
     send_message(update.effective_message, res, parse_mode=ParseMode.MARKDOWN)
 
@@ -537,15 +542,12 @@ def get_permission_list(current, new):
 
 
 def __import_data__(chat_id, data):
-    # set chat locks
     locks = data.get("locks", {})
     for itemlock in locks:
         if itemlock in LOCK_TYPES:
             sql.update_lock(chat_id, itemlock, locked=True)
         elif itemlock in LOCK_CHAT_RESTRICTION:
             sql.update_restriction(chat_id, itemlock, locked=True)
-        else:
-            pass
 
 
 def __migrate__(old_chat_id, new_chat_id):
@@ -557,41 +559,31 @@ def __chat_settings__(chat_id, user_id):
 
 
 __help__ = """
-Do stickers annoy you? or want to avoid people sharing links? or pictures? \
-You're in the right place!
-The locks module allows you to lock away some common items in the \
-telegram world; the bot will automatically delete them!
+Tính năng **Khóa (Locks)** giúp bạn ngăn chặn thành viên gửi các loại nội dung không mong muốn (như liên kết, nhãn dán, ảnh, chuyển tiếp tin nhắn, thêm bot...) và tự động xóa chúng ngay lập tức.
 
- ❍ /locktypes*:* Lists all possible locktypes
+ ❍ /locktypes*:* Xem danh sách tất cả các loại nội dung và quyền có thể khóa.
  
-*Admins only:*
- ❍ /lock <type>*:* Lock items of a certain type (not available in private)
- ❍ /unlock <type>*:* Unlock items of a certain type (not available in private)
- ❍ /locks*:* The current list of locks in this chat.
- 
-Locks can be used to restrict a group's users.
-eg:
-Locking urls will auto-delete all messages with urls, locking stickers will restrict all \
-non-admin users from sending stickers, etc.
-Locking bots will stop non-admins from adding bots to the chat.
+*Chỉ dành cho Quản trị viên:*
+ ❍ /lock <loại>*:* Khóa một loại nội dung hoặc quyền hạn nhất định trong nhóm.
+ ❍ /unlock <loại>*:* Mở khóa một loại nội dung hoặc quyền hạn nhất định trong nhóm.
+ ❍ /locks*:* Xem danh sách trạng thái các mục đang khóa và quyền hạn hiện tại của nhóm.
 
-*Note:*
- • Unlocking permission *info* will allow members (non-admins) to change the group information, such as the description or the group name
- • Unlocking permission *pin* will allow members (non-admins) to pin a message in a group
+*Ví dụ:*
+ • `/lock url` sẽ tự động xóa mọi tin nhắn chứa đường dẫn (link) do thành viên gửi.
+ • `/lock sticker` sẽ ngăn thành viên thường gửi nhãn dán.
+ • `/lock bots` sẽ ngăn thành viên thường thêm bot lạ vào nhóm.
+
+*Lưu ý:*
+ • Mở khóa quyền *info* sẽ cho phép thành viên thường thay đổi tên và mô tả nhóm.
+ • Mở khóa quyền *pin* sẽ cho phép thành viên thường ghim tin nhắn trong nhóm.
 """
 
-__mod_name__ = "Lᴏᴄᴋs"
+__mod_name__ = "Locks"
 
 LOCKTYPES_HANDLER = DisableAbleCommandHandler("locktypes", locktypes, run_async=True)
-LOCK_HANDLER = CommandHandler(
-    "lock", lock, pass_args=True, run_async=True
-)  # , filters=Filters.chat_type.groups)
-UNLOCK_HANDLER = CommandHandler(
-    "unlock", unlock, pass_args=True, run_async=True
-)  # , filters=Filters.chat_type.groups)
-LOCKED_HANDLER = CommandHandler(
-    "locks", list_locks, run_async=True
-)  # , filters=Filters.chat_type.groups)
+LOCK_HANDLER = CommandHandler("lock", lock, pass_args=True, run_async=True)
+UNLOCK_HANDLER = CommandHandler("unlock", unlock, pass_args=True, run_async=True)
+LOCKED_HANDLER = CommandHandler("locks", list_locks, run_async=True)
 
 dispatcher.add_handler(LOCK_HANDLER)
 dispatcher.add_handler(UNLOCK_HANDLER)
