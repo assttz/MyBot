@@ -24,7 +24,6 @@ from telegram.ext import (
     CommandHandler,
     Filters,
     MessageHandler,
-    TypeHandler,
 )
 from telegram.ext.dispatcher import DispatcherHandlerStop
 from telegram.utils.helpers import escape_markdown
@@ -110,7 +109,6 @@ USER_SETTINGS = {}
 
 # Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh (lệnh vẫn chạy bình thường)
 HIDDEN_HELP = [
-    "afk",
     "blacklist_stickers",
     "cleaner",
     "currency_converter",
@@ -145,6 +143,7 @@ HIDDEN_HELP = [
 
 # Đổi tên hiển thị chuẩn (font chữ bình thường) cho các nút trong Trợ giúp & Lệnh
 CUSTOM_MOD_NAMES = {
+    "afk": "AFK",
     "antiflood": "Chống Spam",
     "admin": "Admins",
     "approve": "Whitelist",
@@ -707,7 +706,7 @@ def migrate_chats(update: Update, context: CallbackContext):
     raise DispatcherHandlerStop
 
 
-# 1. Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (kể cả reply_text)
+# Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (kể cả reply_text)
 LAST_BOT_MSG = {}
 
 _orig_bot_send_message = Bot.send_message
@@ -773,28 +772,6 @@ Bot.send_animation = _wrapped_bot_send_animation
 Bot.send_document = _wrapped_bot_send_document
 
 
-# 2. Tự động xóa toàn bộ tin nhắn lệnh (/...) của Admin trong nhóm chat
-def auto_delete_admin_command(update: Update, context: CallbackContext):
-    msg = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
-    if not msg or not chat or not user or chat.type == "private":
-        return
-    if msg.text and msg.text.startswith("/"):
-        if is_user_admin(chat, user.id):
-            context.job_queue.run_once(
-                lambda ctx: _safe_delete(ctx.bot, chat.id, msg.message_id),
-                when=0.5,
-            )
-
-
-def _safe_delete(bot, chat_id, message_id):
-    try:
-        bot.delete_message(chat_id=chat_id, message_id=message_id)
-    except Exception:
-        pass
-
-
 def main():
     start_handler = CommandHandler("start", start, run_async=True)
 
@@ -816,9 +793,6 @@ def main():
     )
 
     migrate_handler = MessageHandler(Filters.status_update.migrate, migrate_chats)
-
-    # Bắt và xóa mọi lệnh của Admin ở group -100 (chạy song song, không chặn các lệnh bên dưới)
-    dispatcher.add_handler(TypeHandler(Update, auto_delete_admin_command), group=-100)
 
     dispatcher.add_handler(start_handler)
     dispatcher.add_handler(help_handler)
