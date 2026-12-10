@@ -20,7 +20,6 @@ from telegram.utils.helpers import mention_html
 from FallenRobot import LOGGER, dispatcher
 from FallenRobot.modules.helper_funcs.chat_status import (
     bot_admin,
-    can_restrict,
     is_user_admin,
     user_admin,
 )
@@ -116,13 +115,18 @@ def format_vn_time(dt: datetime.datetime) -> str:
     return dt.astimezone(VN_TZ).strftime("%H:%M %d/%m/%Y")
 
 
+def _get_username_or_mention(user) -> str:
+    if getattr(user, "username", None):
+        return f"@{html.escape(user.username)}"
+    return mention_html(user.id, html.escape(user.first_name or str(user.id)))
+
+
 # ==============================================================================
 # 1. LỆNH /report (REPLY TIN NHẮN)
 # ==============================================================================
 def report_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
     message = update.effective_message
-    reporter = update.effective_user
 
     if chat.type == "private":
         message.reply_text("Lệnh /report chỉ sử dụng được trong nhóm chat.")
@@ -142,7 +146,6 @@ def report_command(update: Update, context: CallbackContext):
         message.reply_text("Không thể báo cáo Quản trị viên của nhóm.")
         return
 
-    # Trích xuất nội dung tin nhắn được reply
     reported_content = (
         reply_msg.text
         or reply_msg.caption
@@ -165,9 +168,15 @@ def report_command(update: Update, context: CallbackContext):
         [
             [
                 InlineKeyboardButton(
+                    text="✅ Phê duyệt",
+                    callback_data=f"rep_act|approve|{chat.id}|{target.id}|{reply_msg.message_id}",
+                ),
+                InlineKeyboardButton(
                     text="⚠️ Cảnh cáo",
                     callback_data=f"rep_act|warn|{chat.id}|{target.id}|{reply_msg.message_id}",
                 ),
+            ],
+            [
                 InlineKeyboardButton(
                     text="🔇 Cấm chat (2h)",
                     callback_data=f"rep_act|mute|{chat.id}|{target.id}|{reply_msg.message_id}",
@@ -176,7 +185,7 @@ def report_command(update: Update, context: CallbackContext):
                     text="🚫 Ban",
                     callback_data=f"rep_act|ban|{chat.id}|{target.id}|{reply_msg.message_id}",
                 ),
-            ]
+            ],
         ]
     )
 
@@ -213,6 +222,7 @@ def report_action_callback(update: Update, context: CallbackContext):
     _, action, chat_id_str, target_id_str, msg_id_str = data
     chat_id = int(chat_id_str)
     target_id = int(target_id_str)
+    reported_msg_id = int(msg_id_str)
 
     try:
         chat = context.bot.get_chat(chat_id)
@@ -220,10 +230,25 @@ def report_action_callback(update: Update, context: CallbackContext):
             query.answer("Bạn không còn là Quản trị viên của nhóm này!", show_alert=True)
             return
 
+        admin_tag = _get_username_or_mention(admin_user)
+
+        if action == "approve":
+            context.bot.send_message(
+                chat_id=chat_id,
+                text=f"✅ Tin nhắn đã được phê duyệt bởi {admin_tag}",
+                parse_mode=ParseMode.HTML,
+            )
+            query.answer("Đã phê duyệt tin nhắn!")
+            query.message.edit_text(
+                text=query.message.text_html
+                + f"\n\n✅ Tin nhắn đã được phê duyệt bởi {admin_tag}",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
         member = chat.get_member(target_id)
         target_user = member.user
-        target_mention = mention_html(target_user.id, html.escape(target_user.first_name))
-        admin_mention = mention_html(admin_user.id, html.escape(admin_user.first_name))
+        target_tag = _get_username_or_mention(target_user)
 
         if action == "warn":
             warn(
@@ -233,7 +258,7 @@ def report_action_callback(update: Update, context: CallbackContext):
                 query.message,
                 admin_user,
             )
-            result_note = f"✅ Đã cảnh cáo {target_mention} bởi {admin_mention}."
+            decision_text = "cảnh cáo"
         elif action == "mute":
             until_ts = int(time.time()) + 7200  # 2 giờ
             context.bot.restrict_chat_member(
@@ -242,26 +267,30 @@ def report_action_callback(update: Update, context: CallbackContext):
                 permissions=ChatPermissions(can_send_messages=False),
                 until_date=until_ts,
             )
-            context.bot.send_message(
-                chat_id,
-                f"Đã cấm chat {target_mention} trong thời gian <b>2h</b> theo quyết định của Quản trị viên!",
-                parse_mode=ParseMode.HTML,
-            )
-            result_note = f"✅ Đã cấm chat (2h) {target_mention} bởi {admin_mention}."
+            decision_text = "cấm chat 2h"
         elif action == "ban":
             chat.ban_member(target_id)
-            context.bot.send_message(
-                chat_id,
-                f"Đã cấm {target_mention} khỏi nhóm theo quyết định của Quản trị viên!",
-                parse_mode=ParseMode.HTML,
-            )
-            result_note = f"✅ Đã cấm khỏi nhóm {target_mention} bởi {admin_mention}."
+            decision_text = "ban khỏi nhóm"
         else:
             return
 
+        # Xóa tin nhắn của người bị report
+        try:
+            context.bot.delete_message(chat_id=chat_id, message_id=reported_msg_id)
+        except BadRequest:
+            pass
+
+        # Gửi thông báo quyết định lên nhóm theo đúng mẫu
+        group_notice = f"💢 {target_tag} đã bị {admin_tag} {decision_text}"
+        context.bot.send_message(
+            chat_id=chat_id,
+            text=group_notice,
+            parse_mode=ParseMode.HTML,
+        )
+
         query.answer("Đã xử lý báo cáo!")
         query.message.edit_text(
-            text=query.message.text_html + f"\n\n{result_note}",
+            text=query.message.text_html + f"\n\n{group_notice}",
             parse_mode=ParseMode.HTML,
         )
     except BadRequest as excp:
@@ -309,7 +338,6 @@ def set_member_tag(update: Update, context: CallbackContext):
         return
 
     try:
-        # Nếu chưa phải admin, thăng quyền tối thiểu (không cấp đặc quyền quản trị) để gắn tag thành viên
         if member.status != "administrator":
             context.bot.promote_chat_member(
                 chat_id=chat.id,
@@ -442,7 +470,6 @@ def start_giveaway(update: Update, context: CallbackContext):
     message = update.effective_message
     raw_text = message.text.strip()
 
-    # Tách lệnh đầu tiên
     parts_cmd = raw_text.split(None, 1)
     if len(parts_cmd) < 2:
         if chat.type == "private":
@@ -711,7 +738,6 @@ def giveaway_now(update: Update, context: CallbackContext):
         message.reply_text("Hiện không có Giveaway nào đang diễn ra.")
         return
 
-    # Quay thưởng ngay cho giveaway mới nhất
     latest_gid = chat_gas[-1]
     for job in context.job_queue.get_jobs_by_name(f"ga_{latest_gid}"):
         job.schedule_removal()
@@ -784,7 +810,6 @@ def reroll_giveaway(update: Update, context: CallbackContext):
         message.reply_text("Chưa có Giveaway nào đã kết thúc gần đây để quay lại (reroll).")
         return
 
-    # Nạp tạm lại vào ACTIVE_GIVEAWAYS để gọi hàm quay thưởng với cờ is_reroll=True
     ACTIVE_GIVEAWAYS[last_ga["id"]] = last_ga
     finish_giveaway(context.bot, last_ga["id"], is_reroll=True)
 
