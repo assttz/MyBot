@@ -706,6 +706,50 @@ def migrate_chats(update: Update, context: CallbackContext):
     raise DispatcherHandlerStop
 
 
+# ==============================================================================
+# TỰ ĐỘNG XÓA LỆNH CŨ CỦA TỪNG ADMIN NẾU DÙNG LỆNH THỨ 2 TRONG VÒNG 5 PHÚT (300s)
+# ==============================================================================
+ADMIN_LAST_CMD = {}  # {(chat_id, user_id): (message_id, timestamp)}
+ADMIN_CMD_WINDOW_SECONDS = 300  # 5 phút
+
+
+def track_admin_commands(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    msg = update.effective_message
+
+    if not chat or not user or not msg or not msg.text:
+        return
+
+    if chat.type not in ("group", "supergroup"):
+        return
+
+    if user.is_bot:
+        return
+
+    text = msg.text.strip()
+    if len(text) < 2 or not text.startswith(("/", "!")):
+        return
+
+    # Chỉ áp dụng cho Admin (và kênh ẩn danh đại diện nhóm 1087968824)
+    if user.id != 1087968824 and not is_user_admin(chat, user.id):
+        return
+
+    now = time.time()
+    key = (chat.id, user.id)
+    prev_entry = ADMIN_LAST_CMD.get(key)
+
+    if prev_entry:
+        prev_msg_id, prev_ts = prev_entry
+        if prev_msg_id != msg.message_id and (now - prev_ts) <= ADMIN_CMD_WINDOW_SECONDS:
+            try:
+                context.bot.delete_message(chat_id=chat.id, message_id=prev_msg_id)
+            except Exception:
+                pass
+
+    ADMIN_LAST_CMD[key] = (msg.message_id, now)
+
+
 # Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (kể cả reply_text)
 LAST_BOT_MSG = {}
 
@@ -794,6 +838,13 @@ def main():
 
     migrate_handler = MessageHandler(Filters.status_update.migrate, migrate_chats)
 
+    admin_cmd_tracker = MessageHandler(
+        Filters.text & Filters.chat_type.groups & ~Filters.update.edited_message,
+        track_admin_commands,
+        run_async=True,
+    )
+
+    dispatcher.add_handler(admin_cmd_tracker, group=-1)
     dispatcher.add_handler(start_handler)
     dispatcher.add_handler(help_handler)
     dispatcher.add_handler(about_callback_handler)
