@@ -30,6 +30,15 @@ from FallenRobot.modules.sql.approve_sql import is_approved
 FLOOD_GROUP = 3
 
 
+def delete_admin_cmd(chat, message):
+    """Tự động xóa tin nhắn lệnh của Admin trong nhóm chat sau khi thực thi."""
+    if chat.type != "private":
+        try:
+            message.delete()
+        except BadRequest:
+            pass
+
+
 def parse_flood_time(time_val: str) -> Optional[int]:
     """
     Chuyển đổi chuỗi thời gian thành timestamp kết thúc:
@@ -113,8 +122,8 @@ def check_flood(update, context) -> str:
             execstrings = "Đã cấm chat"
             tag = "MUTED"
 
-        send_message(
-            update.effective_message,
+        context.bot.send_message(
+            chat.id,
             f"Phát hiện spam tin nhắn liên tục!\n{execstrings} thành viên {mention_html(user.id, html.escape(user.first_name))}!",
             parse_mode="HTML",
         )
@@ -131,8 +140,9 @@ def check_flood(update, context) -> str:
         )
 
     except BadRequest:
-        msg.reply_text(
-            "Tôi không có quyền hạn chế thành viên tại đây, vui lòng cấp quyền cho tôi trước! Tạm thời hệ thống chống spam sẽ được tắt."
+        context.bot.send_message(
+            chat.id,
+            "Tôi không có quyền hạn chế thành viên tại đây, vui lòng cấp quyền cho tôi trước! Tạm thời hệ thống chống spam sẽ được tắt.",
         )
         sql.set_flood(chat.id, 0)
         return (
@@ -186,36 +196,39 @@ def set_flood(update, context) -> str:
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
     else:
-        if update.effective_message.chat.type == "private":
+        if message.chat.type == "private":
             send_message(
-                update.effective_message,
+                message,
                 "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat_id = update.effective_chat.id
-        chat_name = update.effective_message.chat.title
+        chat_name = message.chat.title
 
     if len(args) >= 1:
         val = args[0].lower()
         if val in ["off", "no", "0"]:
             sql.set_flood(chat_id, 0)
             if conn:
-                message.reply_text(
-                    "Đã tắt tính năng chống spam trong {}.".format(chat_name)
+                context.bot.send_message(
+                    chat.id, "Đã tắt tính năng chống spam trong {}.".format(chat_name)
                 )
             else:
-                message.reply_text("Đã tắt tính năng chống spam.")
+                context.bot.send_message(chat.id, "Đã tắt tính năng chống spam.")
+            delete_admin_cmd(chat, message)
 
         elif val.isdigit():
             amount = int(val)
             if amount <= 0:
                 sql.set_flood(chat_id, 0)
                 if conn:
-                    message.reply_text(
-                        "Đã tắt tính năng chống spam trong {}.".format(chat_name)
+                    context.bot.send_message(
+                        chat.id,
+                        "Đã tắt tính năng chống spam trong {}.".format(chat_name),
                     )
                 else:
-                    message.reply_text("Đã tắt tính năng chống spam.")
+                    context.bot.send_message(chat.id, "Đã tắt tính năng chống spam.")
+                delete_admin_cmd(chat, message)
                 return (
                     "<b>{}:</b>"
                     "\n#SETFLOOD"
@@ -227,26 +240,30 @@ def set_flood(update, context) -> str:
                 )
 
             elif amount <= 3:
-                send_message(
-                    update.effective_message,
+                context.bot.send_message(
+                    chat.id,
                     "Giới hạn chống spam phải là 0 (tắt) hoặc một số lớn hơn 3!",
                 )
+                delete_admin_cmd(chat, message)
                 return ""
 
             else:
                 sql.set_flood(chat_id, amount)
                 if conn:
-                    message.reply_text(
+                    context.bot.send_message(
+                        chat.id,
                         "Đã đặt giới hạn chống spam thành {} tin nhắn liên tiếp trong nhóm: {}".format(
                             amount, chat_name
-                        )
+                        ),
                     )
                 else:
-                    message.reply_text(
+                    context.bot.send_message(
+                        chat.id,
                         "Đã cập nhật giới hạn chống spam thành {} tin nhắn liên tiếp!".format(
                             amount
-                        )
+                        ),
                     )
+                delete_admin_cmd(chat, message)
                 return (
                     "<b>{}:</b>"
                     "\n#SETFLOOD"
@@ -259,14 +276,18 @@ def set_flood(update, context) -> str:
                 )
 
         else:
-            message.reply_text(
-                "Tham số không hợp lệ, vui lòng nhập một con số, 'off' hoặc 'no'."
+            context.bot.send_message(
+                chat.id,
+                "Tham số không hợp lệ, vui lòng nhập một con số, 'off' hoặc 'no'.",
             )
+            delete_admin_cmd(chat, message)
     else:
-        message.reply_text(
+        context.bot.send_message(
+            chat.id,
             "Sử dụng `/setflood <số tin nhắn>` để bật chống spam.\nHoặc dùng `/setflood off` để tắt tính năng này.",
             parse_mode="markdown",
         )
+        delete_admin_cmd(chat, message)
     return ""
 
 
@@ -280,14 +301,14 @@ def flood(update, context):
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
     else:
-        if update.effective_message.chat.type == "private":
+        if msg.chat.type == "private":
             send_message(
-                update.effective_message,
+                msg,
                 "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return
         chat_id = update.effective_chat.id
-        chat_name = update.effective_message.chat.title
+        chat_name = msg.chat.title
 
     limit = sql.get_flood_limit(chat_id)
     if limit == 0:
@@ -326,15 +347,15 @@ def set_flood_mode(update, context):
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
     else:
-        if update.effective_message.chat.type == "private":
+        if msg.chat.type == "private":
             send_message(
-                update.effective_message,
+                msg,
                 "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat = update.effective_chat
         chat_id = update.effective_chat.id
-        chat_name = update.effective_message.chat.title
+        chat_name = msg.chat.title
 
     if args:
         mode = args[0].lower()
@@ -345,11 +366,12 @@ def set_flood_mode(update, context):
             if len(args) >= 2:
                 time_val = args[1]
                 if parse_flood_time(time_val) is None:
-                    send_message(
-                        update.effective_message,
+                    context.bot.send_message(
+                        chat.id,
                         "Giá trị thời gian không hợp lệ! Ví dụ: `30s`, `5m`, `2h`, `1d`, `1w`, `1mo`, `1y`.",
                         parse_mode="markdown",
                     )
+                    delete_admin_cmd(chat, msg)
                     return ""
                 settypeflood = f"cấm chat trong {time_val}"
                 sql.set_flood_strength(chat_id, 5, str(time_val))
@@ -357,20 +379,24 @@ def set_flood_mode(update, context):
                 settypeflood = "cấm chat vĩnh viễn (mute)"
                 sql.set_flood_strength(chat_id, 3, "0")
         else:
-            send_message(
-                update.effective_message, "Tôi chỉ hỗ trợ hai chế độ: ban hoặc mute!"
+            context.bot.send_message(
+                chat.id, "Tôi chỉ hỗ trợ hai chế độ: ban hoặc mute!"
             )
+            delete_admin_cmd(chat, msg)
             return ""
         if conn:
-            msg.reply_text(
+            context.bot.send_message(
+                chat.id,
                 "Vượt quá giới hạn tin nhắn liên tiếp sẽ bị {} trong {}!".format(
                     settypeflood, chat_name
-                )
+                ),
             )
         else:
-            msg.reply_text(
-                "Vượt quá giới hạn tin nhắn liên tiếp sẽ bị {}!".format(settypeflood)
+            context.bot.send_message(
+                chat.id,
+                "Vượt quá giới hạn tin nhắn liên tiếp sẽ bị {}!".format(settypeflood),
             )
+        delete_admin_cmd(chat, msg)
         return (
             "<b>{}:</b>\n"
             "<b>Quản trị viên:</b> {}\n"
@@ -389,15 +415,18 @@ def set_flood_mode(update, context):
         else:
             settypeflood = "cấm chat vĩnh viễn (mute)"
         if conn:
-            msg.reply_text(
+            context.bot.send_message(
+                chat.id,
                 "Gửi quá giới hạn tin nhắn liên tiếp sẽ bị {} trong {}.".format(
                     settypeflood, chat_name
-                )
+                ),
             )
         else:
-            msg.reply_text(
-                "Gửi quá giới hạn tin nhắn liên tiếp sẽ bị {}.".format(settypeflood)
+            context.bot.send_message(
+                chat.id,
+                "Gửi quá giới hạn tin nhắn liên tiếp sẽ bị {}.".format(settypeflood),
             )
+        delete_admin_cmd(chat, msg)
     return ""
 
 
