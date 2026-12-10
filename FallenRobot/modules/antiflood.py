@@ -1,5 +1,7 @@
 import html
 import re
+import time
+from typing import Optional
 
 from telegram import ChatPermissions, Update
 from telegram.error import BadRequest
@@ -21,7 +23,6 @@ from FallenRobot.modules.helper_funcs.chat_status import (
     user_admin,
     user_admin_no_reply,
 )
-from FallenRobot.modules.helper_funcs.string_handling import extract_time
 from FallenRobot.modules.log_channel import loggable
 from FallenRobot.modules.sql import antiflood_sql as sql
 from FallenRobot.modules.sql.approve_sql import is_approved
@@ -29,22 +30,55 @@ from FallenRobot.modules.sql.approve_sql import is_approved
 FLOOD_GROUP = 3
 
 
+def parse_flood_time(time_val: str) -> Optional[int]:
+    """
+    Chuyển đổi chuỗi thời gian thành timestamp kết thúc:
+    s = giây, m = phút, h = giờ, d = ngày, w = tuần, mo/th/M = tháng (30 ngày), y = năm (365 ngày).
+    """
+    raw = time_val.strip()
+    if raw.endswith("M") and raw[:-1].isdigit():
+        num = int(raw[:-1])
+        unit = "mo"
+    else:
+        match = re.fullmatch(r"(\d+)(s|m|h|d|w|mo|th|y)", raw.lower())
+        if not match:
+            return None
+        num = int(match.group(1))
+        unit = match.group(2)
+
+    if num <= 0:
+        return None
+
+    multipliers = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "mo": 2592000,   # 30 ngày
+        "th": 2592000,   # 30 ngày
+        "y": 31536000,   # 365 ngày
+    }
+    return int(time.time()) + num * multipliers[unit]
+
+
 @loggable
 def check_flood(update, context) -> str:
-    user = update.effective_user  # type: Optional[User]
-    chat = update.effective_chat  # type: Optional[Chat]
-    msg = update.effective_message  # type: Optional[Message]
-    if not user:  # ignore channels
+    user = update.effective_user
+    chat = update.effective_chat
+    msg = update.effective_message
+    if not user:  # Bỏ qua tin nhắn từ kênh (channel)
         return ""
 
-    # ignore admins and whitelists
+    # Bỏ qua quản trị viên và người dùng ưu tiên
     if is_user_admin(chat, user.id) or user.id in WOLVES or user.id in TIGERS:
         sql.update_flood(chat.id, None)
         return ""
-    # ignore approved users
+    # Bỏ qua thành viên trong Whitelist
     if is_approved(chat.id, user.id):
         sql.update_flood(chat.id, None)
-        return
+        return ""
+
     should_ban = sql.update_flood(chat.id, user.id)
     if not should_ban:
         return ""
@@ -53,59 +87,59 @@ def check_flood(update, context) -> str:
         getmode, getvalue = sql.get_flood_setting(chat.id)
         if getmode == 1:
             chat.ban_member(user.id)
-            execstrings = "Banned"
+            execstrings = "Đã cấm khỏi nhóm"
             tag = "BANNED"
-        elif getmode == 2:
-            chat.ban_member(user.id)
-            chat.unban_member(user.id)
-            execstrings = "Kicked"
-            tag = "KICKED"
-        elif getmode == 3:
+        elif getmode == 5 and getvalue and getvalue != "0":
+            mutetime = parse_flood_time(getvalue)
+            if mutetime:
+                context.bot.restrict_chat_member(
+                    chat.id,
+                    user.id,
+                    until_date=mutetime,
+                    permissions=ChatPermissions(can_send_messages=False),
+                )
+                execstrings = f"Đã cấm chat trong {getvalue}"
+                tag = "MUTED"
+            else:
+                context.bot.restrict_chat_member(
+                    chat.id, user.id, permissions=ChatPermissions(can_send_messages=False)
+                )
+                execstrings = "Đã cấm chat"
+                tag = "MUTED"
+        else:
             context.bot.restrict_chat_member(
                 chat.id, user.id, permissions=ChatPermissions(can_send_messages=False)
             )
-            execstrings = "Muted"
+            execstrings = "Đã cấm chat"
             tag = "MUTED"
-        elif getmode == 4:
-            bantime = extract_time(msg, getvalue)
-            chat.kick_member(user.id, until_date=bantime)
-            execstrings = "Banned for {}".format(getvalue)
-            tag = "TBAN"
-        elif getmode == 5:
-            mutetime = extract_time(msg, getvalue)
-            context.bot.restrict_chat_member(
-                chat.id,
-                user.id,
-                until_date=mutetime,
-                permissions=ChatPermissions(can_send_messages=False),
-            )
-            execstrings = "Muted for {}".format(getvalue)
-            tag = "TMUTE"
+
         send_message(
-            update.effective_message, "Beep Boop! Boop Beep!\n{}!".format(execstrings)
+            update.effective_message,
+            f"Phát hiện spam tin nhắn liên tục!\n{execstrings} thành viên {mention_html(user.id, html.escape(user.first_name))}!",
+            parse_mode="HTML",
         )
 
         return (
             "<b>{}:</b>"
             "\n#{}"
-            "\n<b>User:</b> {}"
-            "\nFlooded the group.".format(
-                tag,
+            "\n<b>Thành viên:</b> {}"
+            "\nĐã spam tin nhắn liên tục trong nhóm.".format(
                 html.escape(chat.title),
+                tag,
                 mention_html(user.id, html.escape(user.first_name)),
             )
         )
 
     except BadRequest:
         msg.reply_text(
-            "I can't restrict people here, give me permissions first! Until then, I'll disable anti-flood."
+            "Tôi không có quyền hạn chế thành viên tại đây, vui lòng cấp quyền cho tôi trước! Tạm thời hệ thống chống spam sẽ được tắt."
         )
         sql.set_flood(chat.id, 0)
         return (
             "<b>{}:</b>"
             "\n#INFO"
-            "\nDon't have enough permission to restrict users so automatically disabled anti-flood".format(
-                chat.title
+            "\nKhông đủ quyền hạn chế thành viên nên đã tự động tắt tính năng chống spam.".format(
+                html.escape(chat.title)
             )
         )
 
@@ -132,19 +166,19 @@ def flood_button(update: Update, context: CallbackContext):
                 ),
             )
             update.effective_message.edit_text(
-                f"Unmuted by {mention_html(user.id, html.escape(user.first_name))}.",
+                f"Đã mở quyền nhắn tin bởi {mention_html(user.id, html.escape(user.first_name))}.",
                 parse_mode="HTML",
             )
-        except:
+        except Exception:
             pass
 
 
 @user_admin
 @loggable
 def set_flood(update, context) -> str:
-    chat = update.effective_chat  # type: Optional[Chat]
-    user = update.effective_user  # type: Optional[User]
-    message = update.effective_message  # type: Optional[Message]
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
     args = context.args
 
     conn = connected(context.bot, update, chat, user.id, need_admin=True)
@@ -155,7 +189,7 @@ def set_flood(update, context) -> str:
         if update.effective_message.chat.type == "private":
             send_message(
                 update.effective_message,
-                "This command is meant to use in group not in PM",
+                "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat_id = update.effective_chat.id
@@ -166,27 +200,27 @@ def set_flood(update, context) -> str:
         if val in ["off", "no", "0"]:
             sql.set_flood(chat_id, 0)
             if conn:
-                text = message.reply_text(
-                    "Antiflood has been disabled in {}.".format(chat_name)
+                message.reply_text(
+                    "Đã tắt tính năng chống spam trong {}.".format(chat_name)
                 )
             else:
-                text = message.reply_text("Antiflood has been disabled.")
+                message.reply_text("Đã tắt tính năng chống spam.")
 
         elif val.isdigit():
             amount = int(val)
             if amount <= 0:
                 sql.set_flood(chat_id, 0)
                 if conn:
-                    text = message.reply_text(
-                        "Antiflood has been disabled in {}.".format(chat_name)
+                    message.reply_text(
+                        "Đã tắt tính năng chống spam trong {}.".format(chat_name)
                     )
                 else:
-                    text = message.reply_text("Antiflood has been disabled.")
+                    message.reply_text("Đã tắt tính năng chống spam.")
                 return (
                     "<b>{}:</b>"
                     "\n#SETFLOOD"
-                    "\n<b>Admin:</b> {}"
-                    "\nDisable antiflood.".format(
+                    "\n<b>Quản trị viên:</b> {}"
+                    "\nĐã tắt tính năng chống spam.".format(
                         html.escape(chat_name),
                         mention_html(user.id, html.escape(user.first_name)),
                     )
@@ -195,27 +229,29 @@ def set_flood(update, context) -> str:
             elif amount <= 3:
                 send_message(
                     update.effective_message,
-                    "Antiflood must be either 0 (disabled) or number greater than 3!",
+                    "Giới hạn chống spam phải là 0 (tắt) hoặc một số lớn hơn 3!",
                 )
                 return ""
 
             else:
                 sql.set_flood(chat_id, amount)
                 if conn:
-                    text = message.reply_text(
-                        "Anti-flood has been set to {} in chat: {}".format(
+                    message.reply_text(
+                        "Đã đặt giới hạn chống spam thành {} tin nhắn liên tiếp trong nhóm: {}".format(
                             amount, chat_name
                         )
                     )
                 else:
-                    text = message.reply_text(
-                        "Successfully updated anti-flood limit to {}!".format(amount)
+                    message.reply_text(
+                        "Đã cập nhật giới hạn chống spam thành {} tin nhắn liên tiếp!".format(
+                            amount
+                        )
                     )
                 return (
                     "<b>{}:</b>"
                     "\n#SETFLOOD"
-                    "\n<b>Admin:</b> {}"
-                    "\nSet antiflood to <code>{}</code>.".format(
+                    "\n<b>Quản trị viên:</b> {}"
+                    "\nĐã đặt giới hạn chống spam thành <code>{}</code>.".format(
                         html.escape(chat_name),
                         mention_html(user.id, html.escape(user.first_name)),
                         amount,
@@ -223,20 +259,20 @@ def set_flood(update, context) -> str:
                 )
 
         else:
-            message.reply_text("Invalid argument please use a number, 'off' or 'no'")
+            message.reply_text(
+                "Tham số không hợp lệ, vui lòng nhập một con số, 'off' hoặc 'no'."
+            )
     else:
         message.reply_text(
-            (
-                "Use `/setflood number` to enable anti-flood.\nOr use `/setflood off` to disable antiflood!."
-            ),
+            "Sử dụng `/setflood <số tin nhắn>` để bật chống spam.\nHoặc dùng `/setflood off` để tắt tính năng này.",
             parse_mode="markdown",
         )
     return ""
 
 
 def flood(update, context):
-    chat = update.effective_chat  # type: Optional[Chat]
-    user = update.effective_user  # type: Optional[User]
+    chat = update.effective_chat
+    user = update.effective_user
     msg = update.effective_message
 
     conn = connected(context.bot, update, chat, user.id, need_admin=False)
@@ -247,7 +283,7 @@ def flood(update, context):
         if update.effective_message.chat.type == "private":
             send_message(
                 update.effective_message,
-                "This command is meant to use in group not in PM",
+                "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return
         chat_id = update.effective_chat.id
@@ -256,31 +292,32 @@ def flood(update, context):
     limit = sql.get_flood_limit(chat_id)
     if limit == 0:
         if conn:
-            text = msg.reply_text(
-                "I'm not enforcing any flood control in {}!".format(chat_name)
+            msg.reply_text(
+                "Hiện không bật kiểm soát spam trong nhóm {}!".format(chat_name)
             )
         else:
-            text = msg.reply_text("I'm not enforcing any flood control here!")
+            msg.reply_text("Hiện không bật kiểm soát spam trong nhóm này!")
     else:
         if conn:
-            text = msg.reply_text(
-                "I'm currently restricting members after {} consecutive messages in {}.".format(
+            msg.reply_text(
+                "Hiện bot sẽ hạn chế thành viên nếu gửi quá {} tin nhắn liên tiếp trong nhóm {}.".format(
                     limit, chat_name
                 )
             )
         else:
-            text = msg.reply_text(
-                "I'm currently restricting members after {} consecutive messages.".format(
+            msg.reply_text(
+                "Hiện bot sẽ hạn chế thành viên nếu gửi quá {} tin nhắn liên tiếp.".format(
                     limit
                 )
             )
 
 
 @user_admin
+@loggable
 def set_flood_mode(update, context):
-    chat = update.effective_chat  # type: Optional[Chat]
-    user = update.effective_user  # type: Optional[User]
-    msg = update.effective_message  # type: Optional[Message]
+    chat = update.effective_chat
+    user = update.effective_user
+    msg = update.effective_message
     args = context.args
 
     conn = connected(context.bot, update, chat, user.id, need_admin=True)
@@ -292,7 +329,7 @@ def set_flood_mode(update, context):
         if update.effective_message.chat.type == "private":
             send_message(
                 update.effective_message,
-                "This command is meant to use in group not in PM",
+                "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat = update.effective_chat
@@ -300,83 +337,66 @@ def set_flood_mode(update, context):
         chat_name = update.effective_message.chat.title
 
     if args:
-        if args[0].lower() == "ban":
-            settypeflood = "ban"
+        mode = args[0].lower()
+        if mode == "ban":
+            settypeflood = "cấm khỏi nhóm (ban)"
             sql.set_flood_strength(chat_id, 1, "0")
-        elif args[0].lower() == "kick":
-            settypeflood = "kick"
-            sql.set_flood_strength(chat_id, 2, "0")
-        elif args[0].lower() == "mute":
-            settypeflood = "mute"
-            sql.set_flood_strength(chat_id, 3, "0")
-        elif args[0].lower() == "tban":
-            if len(args) == 1:
-                teks = """It looks like you tried to set time value for antiflood but you didn't specified time; Try, `/setfloodmode tban <timevalue>`.
-Examples of time value: 4m = 4 minutes, 3h = 3 hours, 6d = 6 days, 5w = 5 weeks."""
-                send_message(update.effective_message, teks, parse_mode="markdown")
-                return
-            settypeflood = "tban for {}".format(args[1])
-            sql.set_flood_strength(chat_id, 4, str(args[1]))
-        elif args[0].lower() == "tmute":
-            if len(args) == 1:
-                teks = (
-                    update.effective_message,
-                    """It looks like you tried to set time value for antiflood but you didn't specified time; Try, `/setfloodmode tmute <timevalue>`.
-Examples of time value: 4m = 4 minutes, 3h = 3 hours, 6d = 6 days, 5w = 5 weeks.""",
-                )
-                send_message(update.effective_message, teks, parse_mode="markdown")
-                return
-            settypeflood = "tmute for {}".format(args[1])
-            sql.set_flood_strength(chat_id, 5, str(args[1]))
+        elif mode == "mute":
+            if len(args) >= 2:
+                time_val = args[1]
+                if parse_flood_time(time_val) is None:
+                    send_message(
+                        update.effective_message,
+                        "Giá trị thời gian không hợp lệ! Ví dụ: `30s`, `5m`, `2h`, `1d`, `1w`, `1mo`, `1y`.",
+                        parse_mode="markdown",
+                    )
+                    return ""
+                settypeflood = f"cấm chat trong {time_val}"
+                sql.set_flood_strength(chat_id, 5, str(time_val))
+            else:
+                settypeflood = "cấm chat vĩnh viễn (mute)"
+                sql.set_flood_strength(chat_id, 3, "0")
         else:
             send_message(
-                update.effective_message, "I only understand ban/kick/mute/tban/tmute!"
+                update.effective_message, "Tôi chỉ hỗ trợ hai chế độ: ban hoặc mute!"
             )
-            return
+            return ""
         if conn:
-            text = msg.reply_text(
-                "Exceeding consecutive flood limit will result in {} in {}!".format(
+            msg.reply_text(
+                "Vượt quá giới hạn tin nhắn liên tiếp sẽ bị {} trong {}!".format(
                     settypeflood, chat_name
                 )
             )
         else:
-            text = msg.reply_text(
-                "Exceeding consecutive flood limit will result in {}!".format(
-                    settypeflood
-                )
+            msg.reply_text(
+                "Vượt quá giới hạn tin nhắn liên tiếp sẽ bị {}!".format(settypeflood)
             )
         return (
             "<b>{}:</b>\n"
-            "<b>Admin:</b> {}\n"
-            "Has changed antiflood mode. User will {}.".format(
-                settypeflood,
+            "<b>Quản trị viên:</b> {}\n"
+            "Đã thay đổi chế độ chống spam thành: {}.".format(
                 html.escape(chat.title),
                 mention_html(user.id, html.escape(user.first_name)),
+                settypeflood,
             )
         )
     else:
         getmode, getvalue = sql.get_flood_setting(chat.id)
         if getmode == 1:
-            settypeflood = "ban"
-        elif getmode == 2:
-            settypeflood = "kick"
-        elif getmode == 3:
-            settypeflood = "mute"
-        elif getmode == 4:
-            settypeflood = "tban for {}".format(getvalue)
-        elif getmode == 5:
-            settypeflood = "tmute for {}".format(getvalue)
+            settypeflood = "cấm khỏi nhóm (ban)"
+        elif getmode == 5 and getvalue and getvalue != "0":
+            settypeflood = f"cấm chat trong {getvalue}"
+        else:
+            settypeflood = "cấm chat vĩnh viễn (mute)"
         if conn:
-            text = msg.reply_text(
-                "Sending more messages than flood limit will result in {} in {}.".format(
+            msg.reply_text(
+                "Gửi quá giới hạn tin nhắn liên tiếp sẽ bị {} trong {}.".format(
                     settypeflood, chat_name
                 )
             )
         else:
-            text = msg.reply_text(
-                "Sending more message than flood limit will result in {}.".format(
-                    settypeflood
-                )
+            msg.reply_text(
+                "Gửi quá giới hạn tin nhắn liên tiếp sẽ bị {}.".format(settypeflood)
             )
     return ""
 
@@ -388,31 +408,27 @@ def __migrate__(old_chat_id, new_chat_id):
 def __chat_settings__(chat_id, user_id):
     limit = sql.get_flood_limit(chat_id)
     if limit == 0:
-        return "Not enforcing to flood control."
+        return "Hiện đang tắt kiểm soát spam."
     else:
-        return "Antiflood has been set to`{}`.".format(limit)
+        return "Giới hạn chống spam đang đặt ở mức `{}` tin nhắn.".format(limit)
 
 
 __help__ = """
-*Antiflood* allows you to take action on users that send more than x messages in a row. Exceeding the set flood \
-will result in restricting that user.
- This will mute users if they send more than 10 messages in a row, bots are ignored.
+*Chống Spam* giúp bạn tự động xử lý các thành viên gửi quá nhiều tin nhắn liên tiếp trong nhóm (bỏ qua Quản trị viên, Whitelist và bot).
 
- ❍ /flood*:* Get the current flood control setting
-• *Admins only:*
- ❍ /setflood <int/'no'/'off'>*:* enables or disables flood control
- *Example:* `/setflood 10`
- ❍ /setfloodmode <ban/kick/mute/tban/tmute> <value>*:* Action to perform when user have exceeded flood limit. ban/kick/mute/tmute/tban
-• *Note:*
- • Value must be filled for tban and tmute!!
- It can be:
- `5m` = 5 minutes
- `6h` = 6 hours
- `3d` = 3 days
- `1w` = 1 week
- """
+ ❍ /flood*:* Xem cấu hình chống spam hiện tại của nhóm.
 
-__mod_name__ = "Aɴᴛɪ-Fʟᴏᴏᴅ"
+*Chỉ dành cho Quản trị viên:*
+ ❍ /setflood <số lượng/'no'/'off'>*:* Bật hoặc tắt tính năng chống spam (số lượng phải lớn hơn 3).
+   • *Ví dụ:* `/setflood 10`
+ ❍ /setfloodmode <ban/mute>*:* Chọn hình thức xử phạt khi thành viên vượt quá giới hạn tin nhắn liên tiếp (`ban` = cấm khỏi nhóm, `mute` = cấm chat).
+
+*Ghi chú:*
+ • Có thể sử dụng lệnh `/setfloodmode mute x`
+ • Với `x` là thời gian tương tự như lệnh `/mute`
+"""
+
+__mod_name__ = "Chống Spam"
 
 FLOOD_BAN_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update & Filters.chat_type.groups,
@@ -424,7 +440,7 @@ SET_FLOOD_HANDLER = CommandHandler(
 )
 SET_FLOOD_MODE_HANDLER = CommandHandler(
     "setfloodmode", set_flood_mode, pass_args=True, run_async=True
-)  # , filters=Filters.chat_type.groups)
+)
 FLOOD_QUERY_HANDLER = CallbackQueryHandler(
     flood_button, pattern=r"unmute_flooder", run_async=True
 )
