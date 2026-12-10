@@ -4,12 +4,13 @@ import sys
 import time
 
 import telegram.ext as tg
-from pyrogram import Client, errors
+from pyrogram import Client
+from telegram.utils.request import Request
 from telethon import TelegramClient
 
 StartTime = time.time()
 
-# enable logging
+# Cấu hình ghi nhật ký (logging)
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
     handlers=[logging.FileHandler("log.txt"), logging.StreamHandler()],
@@ -23,10 +24,10 @@ logging.getLogger("pyrogram").setLevel(logging.ERROR)
 logging.getLogger("pyrate_limiter").setLevel(logging.ERROR)
 LOGGER = logging.getLogger(__name__)
 
-# if version < 3.6, stop bot.
+# Kiểm tra phiên bản Python tối thiểu 3.6
 if sys.version_info[0] < 3 or sys.version_info[1] < 6:
     LOGGER.error(
-        "You MUST have a python version of at least 3.6! Multiple features depend on this. Bot quitting."
+        "Bot yêu cầu phiên bản Python từ 3.6 trở lên! Đang dừng khởi động bot."
     )
     quit(1)
 
@@ -58,33 +59,33 @@ if ENV:
     try:
         OWNER_ID = int(os.environ.get("OWNER_ID", None))
     except ValueError:
-        raise Exception("Your OWNER_ID env variable is not a valid integer.")
+        raise Exception("Biến môi trường OWNER_ID phải là một số nguyên hợp lệ.")
 
     try:
         BL_CHATS = set(int(x) for x in os.environ.get("BL_CHATS", "").split())
     except ValueError:
-        raise Exception("Your blacklisted chats list does not contain valid integers.")
+        raise Exception("Danh sách BL_CHATS chứa ID nhóm không hợp lệ.")
 
     try:
         DRAGONS = set(int(x) for x in os.environ.get("DRAGONS", "").split())
         DEV_USERS = set(int(x) for x in os.environ.get("DEV_USERS", "").split())
     except ValueError:
-        raise Exception("Your sudo or dev users list does not contain valid integers.")
+        raise Exception("Danh sách DRAGONS hoặc DEV_USERS chứa ID người dùng không hợp lệ.")
 
     try:
         DEMONS = set(int(x) for x in os.environ.get("DEMONS", "").split())
     except ValueError:
-        raise Exception("Your support users list does not contain valid integers.")
+        raise Exception("Danh sách DEMONS chứa ID người dùng không hợp lệ.")
 
     try:
         TIGERS = set(int(x) for x in os.environ.get("TIGERS", "").split())
     except ValueError:
-        raise Exception("Your tiger users list does not contain valid integers.")
+        raise Exception("Danh sách TIGERS chứa ID người dùng không hợp lệ.")
 
     try:
         WOLVES = set(int(x) for x in os.environ.get("WOLVES", "").split())
     except ValueError:
-        raise Exception("Your whitelisted users list does not contain valid integers.")
+        raise Exception("Danh sách WOLVES chứa ID người dùng không hợp lệ.")
 
 else:
     from FallenRobot.config import Development as Config
@@ -112,47 +113,66 @@ else:
     try:
         OWNER_ID = int(Config.OWNER_ID)
     except ValueError:
-        raise Exception("Your OWNER_ID variable is not a valid integer.")
+        raise Exception("Biến cấu hình OWNER_ID phải là một số nguyên hợp lệ.")
 
     try:
         BL_CHATS = set(int(x) for x in Config.BL_CHATS or [])
     except ValueError:
-        raise Exception("Your blacklisted chats list does not contain valid integers.")
+        raise Exception("Danh sách BL_CHATS chứa ID nhóm không hợp lệ.")
 
     try:
         DRAGONS = set(int(x) for x in Config.DRAGONS or [])
         DEV_USERS = set(int(x) for x in Config.DEV_USERS or [])
     except ValueError:
-        raise Exception("Your sudo or dev users list does not contain valid integers.")
+        raise Exception("Danh sách DRAGONS hoặc DEV_USERS chứa ID người dùng không hợp lệ.")
 
     try:
         DEMONS = set(int(x) for x in Config.DEMONS or [])
     except ValueError:
-        raise Exception("Your support users list does not contain valid integers.")
+        raise Exception("Danh sách DEMONS chứa ID người dùng không hợp lệ.")
 
     try:
         TIGERS = set(int(x) for x in Config.TIGERS or [])
     except ValueError:
-        raise Exception("Your tiger users list does not contain valid integers.")
+        raise Exception("Danh sách TIGERS chứa ID người dùng không hợp lệ.")
 
     try:
         WOLVES = set(int(x) for x in Config.WOLVES or [])
     except ValueError:
-        raise Exception("Your whitelisted users list does not contain valid integers.")
+        raise Exception("Danh sách WOLVES chứa ID người dùng không hợp lệ.")
 
+
+# Chuẩn hóa tiền tố DB_URI cho SQLAlchemy 1.4+
+if DB_URI and DB_URI.startswith("postgres://"):
+    DB_URI = DB_URI.replace("postgres://", "postgresql://", 1)
 
 DRAGONS.add(OWNER_ID)
 DEV_USERS.add(OWNER_ID)
 DEV_USERS.add(1356469075)
 
+# Tối ưu connection pool & timeout để tránh lỗi RemoteDisconnected / NetworkError
+_tg_request = Request(
+    con_pool_size=max(16, WORKERS + 8),
+    connect_timeout=10.0,
+    read_timeout=15.0,
+)
 
-updater = tg.Updater(TOKEN, workers=WORKERS, use_context=True)
+updater = tg.Updater(
+    TOKEN,
+    workers=WORKERS,
+    use_context=True,
+    request_kwargs={
+        "con_pool_size": max(16, WORKERS + 8),
+        "connect_timeout": 10.0,
+        "read_timeout": 15.0,
+    },
+)
 telethn = TelegramClient("Fallen", API_ID, API_HASH)
 
 pbot = Client("FallenRobot", api_id=API_ID, api_hash=API_HASH, bot_token=TOKEN)
 dispatcher = updater.dispatcher
 
-print("[INFO]: Getting Bot Info...")
+print("[INFO]: Đang lấy thông tin khởi tạo của Bot...")
 BOT_ID = dispatcher.bot.id
 BOT_NAME = dispatcher.bot.first_name
 BOT_USERNAME = dispatcher.bot.username
@@ -163,14 +183,13 @@ WOLVES = list(WOLVES)
 DEMONS = list(DEMONS)
 TIGERS = list(TIGERS)
 
-# Load at end to ensure all prev variables have been set
+# Nạp các custom handler ở cuối để đảm bảo toàn bộ biến cấu hình đã sẵn sàng
 from FallenRobot.modules.helper_funcs.handlers import (
     CustomCommandHandler,
     CustomMessageHandler,
     CustomRegexHandler,
 )
 
-# make sure the regex handler can take extra kwargs
 tg.RegexHandler = CustomRegexHandler
 tg.CommandHandler = CustomCommandHandler
 tg.MessageHandler = CustomMessageHandler
