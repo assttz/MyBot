@@ -21,23 +21,23 @@ def allow_connections(update, context) -> str:
 
     if chat.type != chat.PRIVATE:
         if len(args) >= 1:
-            var = args[0]
+            var = args[0].lower()
             if var == "no":
                 sql.set_allow_connect_to_chat(chat.id, False)
                 send_message(
                     update.effective_message,
-                    "Connection has been disabled for this chat",
+                    "Đã tắt tính năng kết nối từ xa cho nhóm này.",
                 )
             elif var == "yes":
                 sql.set_allow_connect_to_chat(chat.id, True)
                 send_message(
                     update.effective_message,
-                    "Connection has been enabled for this chat",
+                    "Đã bật tính năng kết nối từ xa cho nhóm này.",
                 )
             else:
                 send_message(
                     update.effective_message,
-                    "Please enter `yes` or `no`!",
+                    "Vui lòng nhập `yes` hoặc `no`!",
                     parse_mode=ParseMode.MARKDOWN,
                 )
         else:
@@ -45,18 +45,19 @@ def allow_connections(update, context) -> str:
             if get_settings:
                 send_message(
                     update.effective_message,
-                    "Connections to this group are *Allowed* for members!",
+                    "Hiện thành viên trong nhóm *được phép* kết nối từ xa!",
                     parse_mode=ParseMode.MARKDOWN,
                 )
             else:
                 send_message(
                     update.effective_message,
-                    "Connection to this group are *Not Allowed* for members!",
+                    "Hiện thành viên trong nhóm *không được phép* kết nối từ xa!",
                     parse_mode=ParseMode.MARKDOWN,
                 )
     else:
         send_message(
-            update.effective_message, "This command is for group only. Not in PM!"
+            update.effective_message,
+            "Lệnh này chỉ sử dụng trong nhóm chat, không dùng trong tin nhắn riêng!",
         )
 
 
@@ -77,9 +78,9 @@ def connection_chat(update, context):
         chat_name = update.effective_message.chat.title
 
     if conn:
-        message = "You are currently connected to {}.\n".format(chat_name)
+        message = "Bạn hiện đang kết nối với nhóm *{}*.\n".format(chat_name)
     else:
-        message = "You are currently not connected in any group.\n"
+        message = "Bạn hiện chưa kết nối với nhóm nào.\n"
     send_message(update.effective_message, message, parse_mode="markdown")
 
 
@@ -105,10 +106,10 @@ def connect_chat(update, context):
                         connect_chat, update.effective_message.from_user.id
                     )
                 except BadRequest:
-                    send_message(update.effective_message, "Invalid Chat ID!")
+                    send_message(update.effective_message, "ID nhóm không hợp lệ!")
                     return
             except BadRequest:
-                send_message(update.effective_message, "Invalid Chat ID!")
+                send_message(update.effective_message, "ID nhóm không hợp lệ!")
                 return
 
             isadmin = getstatusadmin.status in ("administrator", "creator")
@@ -126,27 +127,28 @@ def connect_chat(update, context):
                     chat_name = conn_chat.title
                     send_message(
                         update.effective_message,
-                        "Successfully connected to *{}*. \nUse /helpconnect to check available commands.".format(
+                        "Đã kết nối thành công với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
                             chat_name
                         ),
                         parse_mode=ParseMode.MARKDOWN,
                     )
                     sql.add_history_conn(user.id, str(conn_chat.id), chat_name)
                 else:
-                    send_message(update.effective_message, "Connection failed!")
+                    send_message(update.effective_message, "Kết nối thất bại!")
             else:
                 send_message(
-                    update.effective_message, "Connection to this chat is not allowed!"
+                    update.effective_message,
+                    "Nhóm này không cho phép kết nối từ xa!",
                 )
         else:
             gethistory = sql.get_history_conn(user.id)
             if gethistory:
                 buttons = [
                     InlineKeyboardButton(
-                        text="❎ Close button", callback_data="connect_close"
+                        text="❎ Đóng", callback_data="connect_close"
                     ),
                     InlineKeyboardButton(
-                        text="🧹 Clear history", callback_data="connect_clear"
+                        text="🧹 Xóa lịch sử", callback_data="connect_clear"
                     ),
                 ]
             else:
@@ -154,20 +156,20 @@ def connect_chat(update, context):
             conn = connected(context.bot, update, chat, user.id, need_admin=False)
             if conn:
                 connectedchat = dispatcher.bot.getChat(conn)
-                text = "You are currently connected to *{}* (`{}`)".format(
+                text = "Bạn hiện đang kết nối với *{}* (`{}`)".format(
                     connectedchat.title, conn
                 )
                 buttons.append(
                     InlineKeyboardButton(
-                        text="🔌 Disconnect", callback_data="connect_disconnect"
+                        text="🔌 Ngắt kết nối", callback_data="connect_disconnect"
                     )
                 )
             else:
-                text = "Write the chat ID or tag to connect!"
+                text = "Vui lòng nhập ID nhóm hoặc @username nhóm để kết nối!"
             if gethistory:
-                text += "\n\n*Connection history:*\n"
-                text += "╒═══「 *Info* 」\n"
-                text += "│  Sorted: `Newest`\n"
+                text += "\n\n*Lịch sử kết nối:*\n"
+                text += "╒═══「 *Thông tin* 」\n"
+                text += "│  Sắp xếp: `Mới nhất`\n"
                 text += "│\n"
                 buttons = [buttons]
                 for x in sorted(gethistory.keys(), reverse=True):
@@ -186,8 +188,8 @@ def connect_chat(update, context):
                             )
                         ]
                     )
-                text += "╘══「 Total {} Chats 」".format(
-                    str(len(gethistory)) + " (max)"
+                text += "╘══「 Tổng cộng {} nhóm 」".format(
+                    str(len(gethistory)) + " (tối đa)"
                     if len(gethistory) == 5
                     else str(len(gethistory))
                 )
@@ -218,14 +220,14 @@ def connect_chat(update, context):
                 chat_name = dispatcher.bot.getChat(chat.id).title
                 send_message(
                     update.effective_message,
-                    "Successfully connected to *{}*.".format(chat_name),
+                    "Đã kết nối thành công với *{}*.".format(chat_name),
                     parse_mode=ParseMode.MARKDOWN,
                 )
                 try:
                     sql.add_history_conn(user.id, str(chat.id), chat_name)
                     context.bot.send_message(
                         update.effective_message.from_user.id,
-                        "You are connected to *{}*. \nUse `/helpconnect` to check available commands.".format(
+                        "Bạn đã kết nối với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
                             chat_name
                         ),
                         parse_mode="markdown",
@@ -235,10 +237,11 @@ def connect_chat(update, context):
                 except Unauthorized:
                     pass
             else:
-                send_message(update.effective_message, "Connection failed!")
+                send_message(update.effective_message, "Kết nối thất bại!")
         else:
             send_message(
-                update.effective_message, "Connection to this chat is not allowed!"
+                update.effective_message,
+                "Nhóm này không cho phép kết nối từ xa!",
             )
 
 
@@ -247,12 +250,15 @@ def disconnect_chat(update, context):
         disconnection_status = sql.disconnect(update.effective_message.from_user.id)
         if disconnection_status:
             sql.disconnected_chat = send_message(
-                update.effective_message, "Disconnected from chat!"
+                update.effective_message, "Đã ngắt kết nối khỏi nhóm!"
             )
         else:
-            send_message(update.effective_message, "You're not connected!")
+            send_message(update.effective_message, "Bạn hiện chưa kết nối với nhóm nào!")
     else:
-        send_message(update.effective_message, "This command is only available in PM.")
+        send_message(
+            update.effective_message,
+            "Lệnh này chỉ khả dụng trong tin nhắn riêng với bot.",
+        )
 
 
 def connected(bot: Bot, update: Update, chat, user_id, need_admin=True):
@@ -283,14 +289,14 @@ def connected(bot: Bot, update: Update, chat, user_id, need_admin=True):
                 else:
                     send_message(
                         update.effective_message,
-                        "You must be an admin in the connected group!",
+                        "Bạn phải là Quản trị viên trong nhóm đang kết nối!",
                     )
             else:
                 return conn_id
         else:
             send_message(
                 update.effective_message,
-                "The group changed the connection rights or you are no longer an admin.\nI've disconnected you.",
+                "Nhóm đã thay đổi quyền kết nối hoặc bạn không còn là Quản trị viên.\nTôi đã ngắt kết nối của bạn.",
             )
             disconnect_chat(update, bot)
     else:
@@ -298,23 +304,24 @@ def connected(bot: Bot, update: Update, chat, user_id, need_admin=True):
 
 
 CONN_HELP = """
- *Actions are available with connected groups :*
+ *Các thao tác hỗ trợ khi kết nối với nhóm từ xa:*
 
- • View and edit Notes.
- • View and edit Filters.
- • Get invite link of chat.
- • Set and control AntiFlood settings.
- • Set and control Blacklist settings.
- • Set Locks and Unlocks in chat.
- • Enable and Disable commands in chat.
- • Export and Imports of chat backup."""
+ • Xem và chỉnh sửa Ghi chú (Notes).
+ • Xem và chỉnh sửa Bộ lọc (Filters).
+ • Lấy đường dẫn mời vào nhóm.
+ • Cài đặt và quản lý Chống Spam (AntiFlood).
+ • Cài đặt và quản lý Danh sách từ cấm (Blacklist).
+ • Khóa và mở khóa các tính năng trong nhóm (Locks).
+ • Bật và tắt các lệnh trong nhóm.
+ • Xuất và nhập dữ liệu sao lưu của nhóm."""
 
 
 def help_connect_chat(update, context):
-    context.args
-
     if update.effective_message.chat.type != "private":
-        send_message(update.effective_message, "PM me with that command to get help.")
+        send_message(
+            update.effective_message,
+            "Vui lòng nhắn tin riêng cho tôi lệnh này để xem hướng dẫn.",
+        )
         return
     else:
         send_message(update.effective_message, CONN_HELP, parse_mode="markdown")
@@ -346,48 +353,47 @@ def connect_button(update, context):
                 )
                 chat_name = conn_chat.title
                 query.message.edit_text(
-                    "Successfully connected to *{}*. \nUse `/helpconnect` to check available commands.".format(
+                    "Đã kết nối thành công với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
                         chat_name
                     ),
                     parse_mode=ParseMode.MARKDOWN,
                 )
                 sql.add_history_conn(user.id, str(conn_chat.id), chat_name)
             else:
-                query.message.edit_text("Connection failed!")
+                query.message.edit_text("Kết nối thất bại!")
         else:
             context.bot.answer_callback_query(
-                query.id, "Connection to this chat is not allowed!", show_alert=True
+                query.id, "Nhóm này không cho phép kết nối từ xa!", show_alert=True
             )
     elif disconnect_match:
         disconnection_status = sql.disconnect(query.from_user.id)
         if disconnection_status:
-            sql.disconnected_chat = query.message.edit_text("Disconnected from chat!")
+            sql.disconnected_chat = query.message.edit_text("Đã ngắt kết nối khỏi nhóm!")
         else:
             context.bot.answer_callback_query(
-                query.id, "You're not connected!", show_alert=True
+                query.id, "Bạn hiện chưa kết nối với nhóm nào!", show_alert=True
             )
     elif clear_match:
         sql.clear_history_conn(query.from_user.id)
-        query.message.edit_text("History connected has been cleared!")
+        query.message.edit_text("Đã xóa toàn bộ lịch sử kết nối!")
     elif connect_close:
-        query.message.edit_text("Closed.\nTo open again, type /connect")
+        query.message.edit_text("Đã đóng.\nĐể mở lại, hãy gõ /connect")
     else:
         connect_chat(update, context)
 
 
-__mod_name__ = "Cᴏɴɴᴇᴄᴛ"
+__mod_name__ = "Connect"
 
 __help__ = """
-Sometimes, you just want to add some notes and filters to a group chat, but you don't want everyone to see; This is where connections come in...
-This allows you to connect to a chat's database, and add things to it without the commands appearing in chat! For obvious reasons, you need to be an admin to add things; but any member in the group can view your data.
+Tính năng kết nối cho phép bạn quản lý và thiết lập ghi chú, bộ lọc, chống spam... cho nhóm ngay trong hộp thư riêng với bot mà không làm loãng tin nhắn trong nhóm. Bạn cần là Quản trị viên để chỉnh sửa dữ liệu, trong khi thành viên thường có thể xem dữ liệu nếu được cho phép.
 
- ❍ /connect: Connects to chat (Can be done in a group by /connect or /connect <chat id> in PM)
- ❍ /connection: List connected chats
- ❍ /disconnect: Disconnect from a chat
- ❍ /helpconnect: List available commands that can be used remotely
+ ❍ /connect*:* Kết nối với nhóm (gõ `/connect` trong nhóm hoặc `/connect <ID nhóm>` trong chat riêng).
+ ❍ /connection*:* Xem nhóm hiện đang kết nối.
+ ❍ /disconnect*:* Ngắt kết nối khỏi nhóm hiện tại.
+ ❍ /helpconnect*:* Xem danh sách các lệnh hỗ trợ điều khiển từ xa.
 
-*Admin only:*
- ❍ /allowconnect <yes/no>: allow a user to connect to a chat
+*Chỉ dành cho Quản trị viên:*
+ ❍ /allowconnect <yes/no>*:* Cho phép hoặc cấm thành viên thường kết nối từ xa với nhóm.
 """
 
 CONNECT_CHAT_HANDLER = CommandHandler(
