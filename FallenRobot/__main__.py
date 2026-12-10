@@ -809,15 +809,27 @@ def main():
     updater.start_polling(timeout=15, read_latency=4, drop_pending_updates=True)
 
     if len(argv) not in (1, 3, 4):
-        telethn.disconnect()
+        try:
+            telethn.disconnect()
+        except Exception:
+            pass
     else:
-        telethn.run_until_disconnected()
+        try:
+            telethn.run_until_disconnected()
+        except Exception:
+            pass
 
     updater.idle()
 
 
 if __name__ == "__main__":
     LOGGER.info("Successfully loaded modules: " + str(ALL_MODULES))
-    telethn.start(bot_token=TOKEN)
-    pbot.start()
+    try:
+        telethn.start(bot_token=TOKEN)
+    except Exception as e:
+        LOGGER.warning(f"Telethon tạm chưa thể khởi động (bỏ qua để bot chính chạy): {e}")
+    try:
+        pbot.start()
+    except Exception as e:
+        LOGGER.warning(f"Pyrogram tạm chưa thể khởi động (bỏ qua để bot chính chạy): {e}")
     main()
