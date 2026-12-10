@@ -34,26 +34,35 @@ def set_sticker(update: Update, context: CallbackContext):
 
     if user_can_changeinfo(chat, user, context.bot.id) is False:
         return msg.reply_text(
-            "» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴄʜᴀɴɢᴇ ɢʀᴏᴜᴩ ɪɴғᴏ ʙᴀʙʏ !"
+            "» Bạn không có quyền thay đổi thông tin của nhóm này!"
         )
 
     if msg.reply_to_message:
         if not msg.reply_to_message.sticker:
             return msg.reply_text(
-                "» ʀᴇᴩʟʏ ᴛᴏ ᴀ sᴛɪᴄᴋᴇʀ ᴛᴏ sᴇᴛ ɪᴛ ᴀs ɢʀᴏᴜᴩ sᴛɪᴄᴋᴇʀ ᴩᴀᴄᴋ !"
+                "» Vui lòng reply một nhãn dán (sticker) để đặt làm bộ nhãn dán của nhóm!"
             )
         stkr = msg.reply_to_message.sticker.set_name
+        if not stkr:
+            return msg.reply_text(
+                "» Nhãn dán này không thuộc bộ nhãn dán công khai nào!"
+            )
         try:
             context.bot.set_chat_sticker_set(chat.id, stkr)
-            msg.reply_text(f"» sᴜᴄᴄᴇssғᴜʟʟʏ sᴇᴛ ɢʀᴏᴜᴩ sᴛɪᴄᴋᴇʀs ɪɴ {chat.title}!")
+            msg.reply_text(
+                f"» Đã đặt bộ nhãn dán cho nhóm <b>{html.escape(chat.title or '')}</b> thành công!",
+                parse_mode=ParseMode.HTML,
+            )
         except BadRequest as excp:
             if excp.message == "Participants_too_few":
                 return msg.reply_text(
-                    "» ʏᴏᴜʀ ɢʀᴏᴜᴩ ɴᴇᴇᴅs ᴍɪɴɪᴍᴜᴍ 100 ᴍᴇᴍʙᴇʀs ғᴏʀ sᴇᴛᴛɪɴɢ ᴀ sᴛɪᴄᴋᴇʀ ᴩᴀᴄᴋ ᴀs ɢʀᴏᴜᴩ sᴛɪᴄᴋᴇʀ ᴩᴀᴄᴋ !"
+                    "» Nhóm cần có tối thiểu 100 thành viên để thiết lập bộ nhãn dán riêng!"
                 )
-            msg.reply_text(f"ᴇʀʀᴏʀ ! {excp.message}.")
+            msg.reply_text(f"» Lỗi: {excp.message}")
     else:
-        msg.reply_text("» ʀᴇᴩʟʏ ᴛᴏ ᴀ sᴛɪᴄᴋᴇʀ ᴛᴏ sᴇᴛ ɪᴛ ᴀs ɢʀᴏᴜᴩ sᴛɪᴄᴋᴇʀ ᴩᴀᴄᴋ !")
+        msg.reply_text(
+            "» Vui lòng reply một nhãn dán (sticker) để đặt làm bộ nhãn dán của nhóm!"
+        )
 
 
 @bot_admin
@@ -64,7 +73,7 @@ def setchatpic(update: Update, context: CallbackContext):
     user = update.effective_user
 
     if user_can_changeinfo(chat, user, context.bot.id) is False:
-        msg.reply_text("» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴄʜᴀɴɢᴇ ɢʀᴏᴜᴩ ɪɴғᴏ ʙᴀʙʏ !")
+        msg.reply_text("» Bạn không có quyền thay đổi thông tin của nhóm này!")
         return
 
     if msg.reply_to_message:
@@ -73,23 +82,30 @@ def setchatpic(update: Update, context: CallbackContext):
         elif msg.reply_to_message.document:
             pic_id = msg.reply_to_message.document.file_id
         else:
-            msg.reply_text("» ʏᴏᴜ ᴄᴀɴ ᴏɴʟʏ sᴇᴛ ᴩʜᴏᴛᴏs ᴀs ɢʀᴏᴜᴩ ᴩғᴩ !")
+            msg.reply_text("» Bạn chỉ có thể đặt hình ảnh làm ảnh đại diện nhóm!")
             return
-        dlmsg = msg.reply_text("» ᴄʜᴀɴɢɪɴɢ ɢʀᴏᴜᴩ's ᴩʀᴏғɪʟᴇ ᴩɪᴄ...")
-        tpic = context.bot.get_file(pic_id)
-        tpic.download("gpic.png")
+
+        temp_file = f"gpic_{chat.id}.png"
+        dlmsg = msg.reply_text("» Đang cập nhật ảnh đại diện nhóm...", skip_cleanup=True)
         try:
-            with open("gpic.png", "rb") as chatp:
+            tpic = context.bot.get_file(pic_id)
+            tpic.download(temp_file)
+            with open(temp_file, "rb") as chatp:
                 context.bot.set_chat_photo(int(chat.id), photo=chatp)
-                msg.reply_text("» sᴜᴄᴄᴇssғᴜʟʟʏ sᴇᴛ ɢʀᴏᴜᴩ ᴩʀᴏғɪʟᴇ ᴩɪᴄ !")
+            msg.reply_text("» Đã cập nhật ảnh đại diện nhóm thành công!")
         except BadRequest as excp:
-            msg.reply_text(f"ᴇʀʀᴏʀ ! {excp.message}")
+            msg.reply_text(f"» Lỗi: {excp.message}")
         finally:
-            dlmsg.delete()
-            if os.path.isfile("gpic.png"):
-                os.remove("gpic.png")
+            try:
+                dlmsg.delete()
+            except Exception:
+                pass
+            if os.path.isfile(temp_file):
+                os.remove(temp_file)
     else:
-        msg.reply_text("» ʀᴇᴩʟʏ ᴛᴏ ᴀ ᴩʜᴏᴛᴏ ᴏʀ ғɪʟᴇ ᴛᴏ sᴇᴛ ɪᴛ ᴀs ɢʀᴏᴜᴩ ᴩʀᴏғɪʟᴇ ᴩɪᴄ !")
+        msg.reply_text(
+            "» Vui lòng reply một hình ảnh hoặc tệp ảnh để đặt làm ảnh đại diện nhóm!"
+        )
 
 
 @bot_admin
@@ -100,14 +116,13 @@ def rmchatpic(update: Update, context: CallbackContext):
     user = update.effective_user
 
     if user_can_changeinfo(chat, user, context.bot.id) is False:
-        msg.reply_text("» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴄʜᴀɴɢᴇ ɢʀᴏᴜᴩ ɪɴғᴏ ʙᴀʙʏ !")
+        msg.reply_text("» Bạn không có quyền thay đổi thông tin của nhóm này!")
         return
     try:
         context.bot.delete_chat_photo(int(chat.id))
-        msg.reply_text("» sᴜᴄᴄᴇssғᴜʟʟʏ ᴅᴇʟᴇᴛᴇᴅ ɢʀᴏᴜᴩ's ᴅᴇғᴀᴜʟᴛ ᴩʀᴏғɪʟᴇ ᴩɪᴄ !")
+        msg.reply_text("» Đã xóa ảnh đại diện của nhóm thành công!")
     except BadRequest as excp:
-        msg.reply_text(f"ᴇʀʀᴏʀ ! {excp.message}.")
-        return
+        msg.reply_text(f"» Lỗi: {excp.message}")
 
 
 @bot_admin
@@ -119,23 +134,27 @@ def set_desc(update: Update, context: CallbackContext):
 
     if user_can_changeinfo(chat, user, context.bot.id) is False:
         return msg.reply_text(
-            "» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴄʜᴀɴɢᴇ ɢʀᴏᴜᴩ ɪɴғᴏ ʙᴀʙʏ !"
+            "» Bạn không có quyền thay đổi thông tin của nhóm này!"
         )
 
     tesc = msg.text.split(None, 1)
-    if len(tesc) >= 2:
-        desc = tesc[1]
+    if len(tesc) >= 2 and tesc[1].strip():
+        desc = tesc[1].strip()
     else:
-        return msg.reply_text("» ᴡᴛғ, ʏᴏᴜ ᴡᴀɴᴛ ᴛᴏ sᴇᴛ ᴀɴ ᴇᴍᴩᴛʏ ᴅᴇsᴄʀɪᴩᴛɪᴏɴ !")
+        return msg.reply_text("» Vui lòng nhập nội dung mô tả muốn đặt cho nhóm!")
+
     try:
         if len(desc) > 255:
             return msg.reply_text(
-                "» ᴅᴇsᴄʀɪᴩᴛɪᴏɴ ᴍᴜsᴛ ʙᴇ ʟᴇss ᴛʜᴀɴ 255 ᴡᴏʀᴅs ᴏʀ ᴄʜᴀʀᴀᴄᴛᴇʀs !"
+                "» Mô tả nhóm không được vượt quá 255 ký tự!"
             )
         context.bot.set_chat_description(chat.id, desc)
-        msg.reply_text(f"» sᴜᴄᴄᴇssғᴜʟʟʏ ᴜᴩᴅᴀᴛᴇᴅ ᴄʜᴀᴛ ᴅᴇsᴄʀɪᴩᴛɪᴏɴ ɪɴ {chat.title}!")
+        msg.reply_text(
+            f"» Đã cập nhật mô tả cho nhóm <b>{html.escape(chat.title or '')}</b> thành công!",
+            parse_mode=ParseMode.HTML,
+        )
     except BadRequest as excp:
-        msg.reply_text(f"ᴇʀʀᴏʀ ! {excp.message}.")
+        msg.reply_text(f"» Lỗi: {excp.message}")
 
 
 @bot_admin
@@ -147,23 +166,22 @@ def setchat_title(update: Update, context: CallbackContext):
     args = context.args
 
     if user_can_changeinfo(chat, user, context.bot.id) is False:
-        msg.reply_text("» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴄʜᴀɴɢᴇ ɢʀᴏᴜᴩ ɪɴғᴏ ʙᴀʙʏ !")
+        msg.reply_text("» Bạn không có quyền thay đổi thông tin của nhóm này!")
         return
 
-    title = " ".join(args)
+    title = " ".join(args).strip()
     if not title:
-        msg.reply_text("» ᴇɴᴛᴇʀ sᴏᴍᴇ ᴛᴇxᴛ ᴛᴏ sᴇᴛ ɪᴛ ᴀs ɴᴇᴡ ᴄʜᴀᴛ ᴛɪᴛʟᴇ !")
+        msg.reply_text("» Vui lòng nhập tên mới muốn đặt cho nhóm!")
         return
 
     try:
         context.bot.set_chat_title(int(chat.id), str(title))
         msg.reply_text(
-            f"» sᴜᴄᴄᴇssғᴜʟʟʏ sᴇᴛ <b>{title}</b> ᴀs ɴᴇᴡ ᴄʜᴀᴛ ᴛɪᴛʟᴇ !",
+            f"» Đã đổi tên nhóm thành <b>{html.escape(title)}</b> thành công!",
             parse_mode=ParseMode.HTML,
         )
     except BadRequest as excp:
-        msg.reply_text(f"ᴇʀʀᴏʀ ! {excp.message}.")
-        return
+        msg.reply_text(f"» Lỗi: {excp.message}")
 
 
 @connection_status
@@ -185,37 +203,35 @@ def promote(update: Update, context: CallbackContext) -> str:
         not (promoter.can_promote_members or promoter.status == "creator")
         and user.id not in DRAGONS
     ):
-        message.reply_text("» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴀᴅᴅ ɴᴇᴡ ᴀᴅᴍɪɴs ʙᴀʙʏ !")
-        return
+        message.reply_text("» Bạn không có quyền bổ nhiệm Quản trị viên mới!")
+        return ""
 
     user_id = extract_user(message, args)
 
     if not user_id:
         message.reply_text(
-            "» ɪ ᴅᴏɴ'ᴛ ᴋɴᴏᴡ ᴡʜᴏ's ᴛʜᴀᴛ ᴜsᴇʀ, ɴᴇᴠᴇʀ sᴇᴇɴ ʜɪᴍ ɪɴ ᴀɴʏ ᴏғ ᴛʜᴇ ᴄʜᴀᴛs ᴡʜᴇʀᴇ ɪ ᴀᴍ ᴩʀᴇsᴇɴᴛ !",
+            "» Không xác định được người dùng. Vui lòng nhập ID, @username hoặc reply tin nhắn của thành viên đó!"
         )
-        return
+        return ""
 
     try:
         user_member = chat.get_member(user_id)
-    except:
-        return
+    except BadRequest:
+        message.reply_text("» Không tìm thấy thành viên này trong nhóm!")
+        return ""
 
     if user_member.status in ("administrator", "creator"):
-        message.reply_text("» ᴀᴄᴄᴏʀᴅɪɴɢ ᴛᴏ ᴍᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ᴀʟʀᴇᴀᴅʏ ᴀɴ ᴀᴅᴍɪɴ ʜᴇʀᴇ !")
-        return
+        message.reply_text("» Thành viên này hiện đã là Quản trị viên của nhóm rồi!")
+        return ""
 
     if user_id == bot.id:
-        message.reply_text(
-            "» ɪ ᴄᴀɴ'ᴛ ᴩʀᴏᴍᴏᴛᴇ ᴍʏsᴇʟғ, ᴍʏ ᴏᴡɴᴇʀ ᴅɪᴅɴ'ᴛ ᴛᴏʟᴅ ᴍᴇ ᴛᴏ ᴅᴏ sᴏ."
-        )
-        return
+        message.reply_text("» Tôi không thể tự bổ nhiệm chính mình!")
+        return ""
 
-    # set same perms as bot - bot can't assign higher perms than itself!
     bot_member = chat.get_member(bot.id)
 
     try:
-        bot.promoteChatMember(
+        bot.promote_chat_member(
             chat.id,
             user_id,
             can_change_info=bot_member.can_change_info,
@@ -228,24 +244,26 @@ def promote(update: Update, context: CallbackContext) -> str:
         )
     except BadRequest as err:
         if err.message == "User_not_mutual_contact":
-            message.reply_text("» ᴀs ɪ ᴄᴀɴ sᴇᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ɴᴏᴛ ᴩʀᴇsᴇɴᴛ ʜᴇʀᴇ.")
+            message.reply_text("» Thành viên này hiện không có mặt trong nhóm.")
         else:
             message.reply_text(
-                "» sᴏᴍᴇᴛʜɪɴɢ ᴡᴇɴᴛ ᴡʀᴏɴɢ, ᴍᴀʏʙᴇ sᴏᴍᴇᴏɴᴇ ᴩʀᴏᴍᴏᴛᴇᴅ ᴛʜᴀᴛ ᴜsᴇʀ ʙᴇғᴏʀᴇ ᴍᴇ."
+                "» Không thể bổ nhiệm thành viên này (có thể người này đã được Admin khác bổ nhiệm trước đó)."
             )
-        return
+        return ""
 
-    bot.sendMessage(
+    bot.send_message(
         chat.id,
-        f"<b>» ᴩʀᴏᴍᴏᴛɪɴɢ ᴀ ᴜsᴇʀ ɪɴ</b> {chat.title}\n\nᴩʀᴏᴍᴏᴛᴇᴅ : {mention_html(user_member.user.id, user_member.user.first_name)}\nᴩʀᴏᴍᴏᴛᴇʀ : {mention_html(user.id, user.first_name)}",
+        f"<b>» Đã bổ nhiệm Quản trị viên tại</b> {html.escape(chat.title or '')}\n\n"
+        f"• <b>Thành viên:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}\n"
+        f"• <b>Người bổ nhiệm:</b> {mention_html(user.id, html.escape(user.first_name))}",
         parse_mode=ParseMode.HTML,
     )
 
     log_message = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        f"#ᴩʀᴏᴍᴏᴛᴇᴅ\n"
-        f"<b>ᴩʀᴏᴍᴏᴛᴇʀ :</b> {mention_html(user.id, user.first_name)}\n"
-        f"<b>ᴜsᴇʀ :</b> {mention_html(user_member.user.id, user_member.user.first_name)}"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
+        f"#PROMOTED\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Thành viên:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}"
     )
 
     return log_message
@@ -270,37 +288,35 @@ def lowpromote(update: Update, context: CallbackContext) -> str:
         not (promoter.can_promote_members or promoter.status == "creator")
         and user.id not in DRAGONS
     ):
-        message.reply_text("» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴀᴅᴅ ɴᴇᴡ ᴀᴅᴍɪɴs ʙᴀʙʏ !")
-        return
+        message.reply_text("» Bạn không có quyền bổ nhiệm Quản trị viên mới!")
+        return ""
 
     user_id = extract_user(message, args)
 
     if not user_id:
         message.reply_text(
-            "» ɪ ᴅᴏɴ'ᴛ ᴋɴᴏᴡ ᴡʜᴏ's ᴛʜᴀᴛ ᴜsᴇʀ, ɴᴇᴠᴇʀ sᴇᴇɴ ʜɪᴍ ɪɴ ᴀɴʏ ᴏғ ᴛʜᴇ ᴄʜᴀᴛs ᴡʜᴇʀᴇ ɪ ᴀᴍ ᴩʀᴇsᴇɴᴛ !",
+            "» Không xác định được người dùng. Vui lòng nhập ID, @username hoặc reply tin nhắn của thành viên đó!"
         )
-        return
+        return ""
 
     try:
         user_member = chat.get_member(user_id)
-    except:
-        return
+    except BadRequest:
+        message.reply_text("» Không tìm thấy thành viên này trong nhóm!")
+        return ""
 
     if user_member.status in ("administrator", "creator"):
-        message.reply_text("» ᴀᴄᴄᴏʀᴅɪɴɢ ᴛᴏ ᴍᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ᴀʟʀᴇᴀᴅʏ ᴀɴ ᴀᴅᴍɪɴ ʜᴇʀᴇ !")
-        return
+        message.reply_text("» Thành viên này hiện đã là Quản trị viên của nhóm rồi!")
+        return ""
 
     if user_id == bot.id:
-        message.reply_text(
-            "» ɪ ᴄᴀɴ'ᴛ ᴩʀᴏᴍᴏᴛᴇ ᴍʏsᴇʟғ, ᴍʏ ᴏᴡɴᴇʀ ᴅɪᴅɴ'ᴛ ᴛᴏʟᴅ ᴍᴇ ᴛᴏ ᴅᴏ sᴏ."
-        )
-        return
+        message.reply_text("» Tôi không thể tự bổ nhiệm chính mình!")
+        return ""
 
-    # set same perms as bot - bot can't assign higher perms than itself!
     bot_member = chat.get_member(bot.id)
 
     try:
-        bot.promoteChatMember(
+        bot.promote_chat_member(
             chat.id,
             user_id,
             can_delete_messages=bot_member.can_delete_messages,
@@ -309,24 +325,26 @@ def lowpromote(update: Update, context: CallbackContext) -> str:
         )
     except BadRequest as err:
         if err.message == "User_not_mutual_contact":
-            message.reply_text("» ᴀs ɪ ᴄᴀɴ sᴇᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ɴᴏᴛ ᴩʀᴇsᴇɴᴛ ʜᴇʀᴇ.")
+            message.reply_text("» Thành viên này hiện không có mặt trong nhóm.")
         else:
             message.reply_text(
-                "» sᴏᴍᴇᴛʜɪɴɢ ᴡᴇɴᴛ ᴡʀᴏɴɢ, ᴍᴀʏʙᴇ sᴏᴍᴇᴏɴᴇ ᴩʀᴏᴍᴏᴛᴇᴅ ᴛʜᴀᴛ ᴜsᴇʀ ʙᴇғᴏʀᴇ ᴍᴇ."
+                "» Không thể bổ nhiệm thành viên này (có thể người này đã được Admin khác bổ nhiệm trước đó)."
             )
-        return
+        return ""
 
-    bot.sendMessage(
+    bot.send_message(
         chat.id,
-        f"<b>» ʟᴏᴡ ᴩʀᴏᴍᴏᴛɪɴɢ ᴀ ᴜsᴇʀ ɪɴ </b>{chat.title}\n\n<b>ᴩʀᴏᴍᴏᴛᴇᴅ :</b> {mention_html(user_member.user.id, user_member.user.first_name)}\nᴩʀᴏᴍᴏᴛᴇʀ : {mention_html(user.id, user.first_name)}",
+        f"<b>» Đã bổ nhiệm Quản trị viên (quyền cơ bản) tại</b> {html.escape(chat.title or '')}\n\n"
+        f"• <b>Thành viên:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}\n"
+        f"• <b>Người bổ nhiệm:</b> {mention_html(user.id, html.escape(user.first_name))}",
         parse_mode=ParseMode.HTML,
     )
 
     log_message = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        f"#ʟᴏᴡᴩʀᴏᴍᴏᴛᴇᴅ\n"
-        f"<b>ᴩʀᴏᴍᴏᴛᴇʀ :</b> {mention_html(user.id, user.first_name)}\n"
-        f"<b>ᴜsᴇʀ :</b> {mention_html(user_member.user.id, user_member.user.first_name)}"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
+        f"#LOWPROMOTED\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Thành viên:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}"
     )
 
     return log_message
@@ -351,37 +369,35 @@ def fullpromote(update: Update, context: CallbackContext) -> str:
         not (promoter.can_promote_members or promoter.status == "creator")
         and user.id not in DRAGONS
     ):
-        message.reply_text("» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴀᴅᴅ ɴᴇᴡ ᴀᴅᴍɪɴs ʙᴀʙʏ !")
-        return
+        message.reply_text("» Bạn không có quyền bổ nhiệm Quản trị viên mới!")
+        return ""
 
     user_id = extract_user(message, args)
 
     if not user_id:
         message.reply_text(
-            "» ɪ ᴅᴏɴ'ᴛ ᴋɴᴏᴡ ᴡʜᴏ's ᴛʜᴀᴛ ᴜsᴇʀ, ɴᴇᴠᴇʀ sᴇᴇɴ ʜɪᴍ ɪɴ ᴀɴʏ ᴏғ ᴛʜᴇ ᴄʜᴀᴛs ᴡʜᴇʀᴇ ɪ ᴀᴍ ᴩʀᴇsᴇɴᴛ !",
+            "» Không xác định được người dùng. Vui lòng nhập ID, @username hoặc reply tin nhắn của thành viên đó!"
         )
-        return
+        return ""
 
     try:
         user_member = chat.get_member(user_id)
-    except:
-        return
+    except BadRequest:
+        message.reply_text("» Không tìm thấy thành viên này trong nhóm!")
+        return ""
 
     if user_member.status in ("administrator", "creator"):
-        message.reply_text("» ᴀᴄᴄᴏʀᴅɪɴɢ ᴛᴏ ᴍᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ᴀʟʀᴇᴀᴅʏ ᴀɴ ᴀᴅᴍɪɴ ʜᴇʀᴇ !")
-        return
+        message.reply_text("» Thành viên này hiện đã là Quản trị viên của nhóm rồi!")
+        return ""
 
     if user_id == bot.id:
-        message.reply_text(
-            "» ɪ ᴄᴀɴ'ᴛ ᴩʀᴏᴍᴏᴛᴇ ᴍʏsᴇʟғ, ᴍʏ ᴏᴡɴᴇʀ ᴅɪᴅɴ'ᴛ ᴛᴏʟᴅ ᴍᴇ ᴛᴏ ᴅᴏ sᴏ."
-        )
-        return
+        message.reply_text("» Tôi không thể tự bổ nhiệm chính mình!")
+        return ""
 
-    # set same perms as bot - bot can't assign higher perms than itself!
     bot_member = chat.get_member(bot.id)
 
     try:
-        bot.promoteChatMember(
+        bot.promote_chat_member(
             chat.id,
             user_id,
             can_change_info=bot_member.can_change_info,
@@ -396,24 +412,26 @@ def fullpromote(update: Update, context: CallbackContext) -> str:
         )
     except BadRequest as err:
         if err.message == "User_not_mutual_contact":
-            message.reply_text("» ᴀs ɪ ᴄᴀɴ sᴇᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ɴᴏᴛ ᴩʀᴇsᴇɴᴛ ʜᴇʀᴇ.")
+            message.reply_text("» Thành viên này hiện không có mặt trong nhóm.")
         else:
             message.reply_text(
-                "» sᴏᴍᴇᴛʜɪɴɢ ᴡᴇɴᴛ ᴡʀᴏɴɢ, ᴍᴀʏʙᴇ sᴏᴍᴇᴏɴᴇ ᴩʀᴏᴍᴏᴛᴇᴅ ᴛʜᴀᴛ ᴜsᴇʀ ʙᴇғᴏʀᴇ ᴍᴇ."
+                "» Không thể bổ nhiệm thành viên này (có thể người này đã được Admin khác bổ nhiệm trước đó)."
             )
-        return
+        return ""
 
-    bot.sendMessage(
+    bot.send_message(
         chat.id,
-        f"» ғᴜʟʟᴩʀᴏᴍᴏᴛɪɴɢ ᴀ ᴜsᴇʀ ɪɴ <b>{chat.title}</b>\n\n<b>ᴜsᴇʀ : {mention_html(user_member.user.id, user_member.user.first_name)}</b>\n<b>ᴩʀᴏᴍᴏᴛᴇʀ : {mention_html(user.id, user.first_name)}</b>",
+        f"» Đã bổ nhiệm Quản trị viên (toàn quyền) tại <b>{html.escape(chat.title or '')}</b>\n\n"
+        f"• <b>Thành viên:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}\n"
+        f"• <b>Người bổ nhiệm:</b> {mention_html(user.id, html.escape(user.first_name))}",
         parse_mode=ParseMode.HTML,
     )
 
     log_message = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        f"#ғᴜʟʟᴩʀᴏᴍᴏᴛᴇᴅ\n"
-        f"<b>ᴩʀᴏᴍᴏᴛᴇʀ :</b> {mention_html(user.id, user.first_name)}\n"
-        f"<b>ᴜsᴇʀ :</b> {mention_html(user_member.user.id, user_member.user.first_name)}"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
+        f"#FULLPROMOTED\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Thành viên:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}"
     )
 
     return log_message
@@ -435,31 +453,30 @@ def demote(update: Update, context: CallbackContext) -> str:
     user_id = extract_user(message, args)
     if not user_id:
         message.reply_text(
-            "» ɪ ᴅᴏɴ'ᴛ ᴋɴᴏᴡ ᴡʜᴏ's ᴛʜᴀᴛ ᴜsᴇʀ, ɴᴇᴠᴇʀ sᴇᴇɴ ʜɪᴍ ɪɴ ᴀɴʏ ᴏғ ᴛʜᴇ ᴄʜᴀᴛs ᴡʜᴇʀᴇ ɪ ᴀᴍ ᴩʀᴇsᴇɴᴛ !",
+            "» Không xác định được người dùng. Vui lòng nhập ID, @username hoặc reply tin nhắn của Quản trị viên đó!"
         )
-        return
+        return ""
 
     try:
         user_member = chat.get_member(user_id)
-    except:
-        return
+    except BadRequest:
+        message.reply_text("» Không tìm thấy thành viên này trong nhóm!")
+        return ""
 
     if user_member.status == "creator":
-        message.reply_text(
-            "» ᴛʜᴀᴛ ᴜsᴇʀ ɪs ᴏᴡɴᴇʀ ᴏғ ᴛʜᴇ ᴄʜᴀᴛ ᴀɴᴅ ɪ ᴅᴏɴ'ᴛ ᴡᴀɴᴛ ᴛᴏ ᴩᴜᴛ ᴍʏsᴇʟғ ɪɴ ᴅᴀɴɢᴇʀ."
-        )
-        return
+        message.reply_text("» Không thể bãi nhiệm Chủ sở hữu của nhóm!")
+        return ""
 
-    if not user_member.status == "administrator":
-        message.reply_text("» ᴀᴄᴄᴏʀᴅɪɴɢ ᴛᴏ ᴍᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ɴᴏᴛ ᴀɴ ᴀᴅᴍɪɴ ʜᴇʀᴇ !")
-        return
+    if user_member.status != "administrator":
+        message.reply_text("» Thành viên này hiện không phải là Quản trị viên!")
+        return ""
 
     if user_id == bot.id:
-        message.reply_text("» ɪ ᴄᴀɴ'ᴛ ᴅᴇᴍᴏᴛᴇ ᴍʏsᴇʟғ, ʙᴜᴛ ɪғ ʏᴏᴜ ᴡᴀɴᴛ ɪ ᴄᴀɴ ʟᴇᴀᴠᴇ.")
-        return
+        message.reply_text("» Tôi không thể tự bãi nhiệm chính mình!")
+        return ""
 
     try:
-        bot.promoteChatMember(
+        bot.promote_chat_member(
             chat.id,
             user_id,
             can_change_info=False,
@@ -473,36 +490,33 @@ def demote(update: Update, context: CallbackContext) -> str:
             can_manage_voice_chats=False,
         )
 
-        bot.sendMessage(
+        bot.send_message(
             chat.id,
-            f"» sᴜᴄᴄᴇssғᴜʟʟʏ ᴅᴇᴍᴏᴛᴇᴅ ᴀ ᴀᴅᴍɪɴ ɪɴ <b>{chat.title}</b>\n\nᴅᴇᴍᴏᴛᴇᴅ : <b>{mention_html(user_member.user.id, user_member.user.first_name)}</b>\nᴅᴇᴍᴏᴛᴇʀ : {mention_html(user.id, user.first_name)}",
+            f"» Đã bãi nhiệm quyền Quản trị viên tại <b>{html.escape(chat.title or '')}</b>\n\n"
+            f"• <b>Người bị bãi nhiệm:</b> <b>{mention_html(user_member.user.id, html.escape(user_member.user.first_name))}</b>\n"
+            f"• <b>Người thực hiện:</b> {mention_html(user.id, html.escape(user.first_name))}",
             parse_mode=ParseMode.HTML,
         )
 
         log_message = (
-            f"<b>{html.escape(chat.title)}:</b>\n"
-            f"#ᴅᴇᴍᴏᴛᴇᴅ\n"
-            f"<b>ᴅᴇᴍᴏᴛᴇʀ :</b> {mention_html(user.id, user.first_name)}\n"
-            f"<b>ᴅᴇᴍᴏᴛᴇᴅ :</b> {mention_html(user_member.user.id, user_member.user.first_name)}"
+            f"<b>{html.escape(chat.title or '')}:</b>\n"
+            f"#DEMOTED\n"
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>Người bị bãi nhiệm:</b> {mention_html(user_member.user.id, html.escape(user_member.user.first_name))}"
         )
 
         return log_message
     except BadRequest:
         message.reply_text(
-            "» ғᴀɪʟᴇᴅ ᴛᴏ ᴅᴇᴍᴏᴛᴇ ᴍᴀʏʙᴇ ɪ'ᴍ ɴᴏᴛ ᴀɴ ᴀᴅᴍɪɴ ᴏʀ ᴍᴀʏʙᴇ sᴏᴍᴇᴏɴᴇ ᴇʟsᴇ ᴩʀᴏᴍᴏᴛᴇᴅ ᴛʜᴀᴛ"
-            " ᴜsᴇʀ !",
+            "» Không thể bãi nhiệm Quản trị viên này (có thể người này không do bot bổ nhiệm)."
         )
-        return
+        return ""
 
 
 @user_admin
-def refresh_admin(update, _):
-    try:
-        ADMIN_CACHE.pop(update.effective_chat.id)
-    except KeyError:
-        pass
-
-    update.effective_message.reply_text("» sᴜᴄᴄᴇssғᴜʟʟʏ ʀᴇғʀᴇsʜᴇᴅ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ !")
+def refresh_admin(update: Update, _):
+    ADMIN_CACHE.pop(update.effective_chat.id, None)
+    update.effective_message.reply_text("» Đã làm mới bộ nhớ đệm Quản trị viên!")
 
 
 @connection_status
@@ -517,58 +531,55 @@ def set_title(update: Update, context: CallbackContext):
     message = update.effective_message
 
     user_id, title = extract_user_and_text(message, args)
-    try:
-        user_member = chat.get_member(user_id)
-    except:
-        return
-
     if not user_id:
         message.reply_text(
-            "» ɪ ᴅᴏɴ'ᴛ ᴋɴᴏᴡ ᴡʜᴏ's ᴛʜᴀᴛ ᴜsᴇʀ, ɴᴇᴠᴇʀ sᴇᴇɴ ʜɪᴍ ɪɴ ᴀɴʏ ᴏғ ᴛʜᴇ ᴄʜᴀᴛs ᴡʜᴇʀᴇ ɪ ᴀᴍ ᴩʀᴇsᴇɴᴛ !",
+            "» Không xác định được người dùng. Vui lòng nhập ID, @username hoặc reply tin nhắn của Quản trị viên đó!"
         )
+        return
+
+    try:
+        user_member = chat.get_member(user_id)
+    except BadRequest:
+        message.reply_text("» Không tìm thấy thành viên này trong nhóm!")
         return
 
     if user_member.status == "creator":
-        message.reply_text(
-            "» ᴛʜᴀᴛ ᴜsᴇʀ ɪs ᴏᴡɴᴇʀ ᴏғ ᴛʜᴇ ᴄʜᴀᴛ ᴀɴᴅ ɪ ᴅᴏɴ'ᴛ ᴡᴀɴᴛ ᴛᴏ ᴩᴜᴛ ᴍʏsᴇʟғ ɪɴ ᴅᴀɴɢᴇʀ.",
-        )
+        message.reply_text("» Không thể chỉnh sửa danh hiệu của Chủ sở hữu nhóm!")
         return
 
     if user_member.status != "administrator":
         message.reply_text(
-            "» ɪ ᴄᴀɴ ᴏɴʟʏ sᴇᴛ ᴛɪᴛʟᴇ ғᴏʀ ᴀᴅᴍɪɴs !",
+            "» Lệnh /title chỉ áp dụng cho Quản trị viên! (Muốn đặt tag cho thành viên thường, hãy dùng /settag)"
         )
         return
 
     if user_id == bot.id:
-        message.reply_text(
-            "» ɪ ᴄᴀɴ'ᴛ sᴇᴛ ᴛɪᴛʟᴇ ғᴏʀ ᴍʏsᴇʟғ, ᴍʏ ᴏᴡɴᴇʀ ᴅɪᴅɴ'ᴛ ᴛᴏʟᴅ ᴍᴇ ᴛᴏ ᴅᴏ sᴏ.",
-        )
+        message.reply_text("» Tôi không thể tự đặt danh hiệu cho chính mình!")
         return
 
-    if not title:
-        message.reply_text(
-            "» ʏᴏᴜ ᴛʜɪɴᴋ ᴛʜᴀᴛ sᴇᴛᴛɪɴɢ ʙʟᴀɴᴋ ᴛɪᴛʟᴇ ᴡɪʟʟ ᴄʜᴀɴɢᴇ sᴏᴍᴇᴛʜɪɴɢ ?"
-        )
+    if not title or not title.strip():
+        message.reply_text("» Vui lòng nhập nội dung danh hiệu muốn đặt!")
         return
 
-    if len(title) > 16:
+    title_clean = title.strip()
+    if len(title_clean) > 16:
         message.reply_text(
-            "» ᴛʜᴇ ᴛɪᴛʟᴇ ʟᴇɴɢᴛʜ ɪs ʟᴏɴɢᴇʀ ᴛʜᴀɴ 16 ᴡᴏʀᴅs ᴏʀ ᴄʜᴀʀᴀᴄᴛᴇʀs sᴏ ᴛʀᴜɴᴄᴀᴛɪɴɢ ɪᴛ ᴛᴏ 16 ᴡᴏʀᴅs.",
+            "» Danh hiệu vượt quá 16 ký tự nên sẽ tự động cắt gọn còn 16 ký tự."
         )
+        title_clean = title_clean[:16]
 
     try:
-        bot.setChatAdministratorCustomTitle(chat.id, user_id, title)
+        bot.set_chat_administrator_custom_title(chat.id, user_id, title_clean)
     except BadRequest:
         message.reply_text(
-            "» ᴍᴀʏʙᴇ ᴛʜᴀᴛ ᴜsᴇʀ ɪs ɴᴏᴛ ᴩʀᴏᴍᴏᴛᴇᴅ ʙʏ ᴍᴇ ᴏʀ ᴍᴀʏʙᴇ ʏᴏᴜ sᴇɴᴛ sᴏᴍᴇᴛʜɪɴɢ ᴛʜᴀᴛ ᴄᴀɴ'ᴛ ʙᴇ sᴇᴛ ᴀs ᴛɪᴛʟᴇ."
+            "» Không thể đặt danh hiệu cho Quản trị viên này (có thể người này không do bot bổ nhiệm hoặc nội dung không hợp lệ)."
         )
         return
 
-    bot.sendMessage(
+    bot.send_message(
         chat.id,
-        f"» sᴜᴄᴄᴇssғᴜʟʟʏ sᴇᴛ ᴛɪᴛʟᴇ ғᴏʀ <code>{user_member.user.first_name or user_id}</code> "
-        f"ᴛᴏ <code>{html.escape(title[:16])}</code>!",
+        f"» Đã đặt danh hiệu cho <code>{html.escape(user_member.user.first_name or str(user_id))}</code> "
+        f"thành <code>{html.escape(title_clean)}</code>!",
         parse_mode=ParseMode.HTML,
     )
 
@@ -582,42 +593,40 @@ def pin(update: Update, context: CallbackContext) -> str:
     user = update.effective_user
     chat = update.effective_chat
     msg = update.effective_message
-    msg_id = msg.reply_to_message.message_id if msg.reply_to_message else msg.message_id
 
-    if msg.chat.username:
-        # If chat has a username, use this format
-        link_chat_id = msg.chat.username
-        message_link = f"https://t.me/{link_chat_id}/{msg_id}"
-    elif (str(msg.chat.id)).startswith("-100"):
-        # If chat does not have a username, use this
-        link_chat_id = (str(msg.chat.id)).replace("-100", "")
+    prev_message = msg.reply_to_message
+    if prev_message is None:
+        msg.reply_text("» Vui lòng reply tin nhắn bạn muốn ghim!")
+        return ""
+
+    msg_id = prev_message.message_id
+    message_link = None
+    if chat.username:
+        message_link = f"https://t.me/{chat.username}/{msg_id}"
+    elif str(chat.id).startswith("-100"):
+        link_chat_id = str(chat.id).replace("-100", "")
         message_link = f"https://t.me/c/{link_chat_id}/{msg_id}"
 
     is_group = chat.type not in ("private", "channel")
-    prev_message = update.effective_message.reply_to_message
-
-    if prev_message is None:
-        msg.reply_text("» ʀᴇᴩʟʏ ᴛᴏ ᴀ ᴍᴇssᴀɢᴇ ᴛᴏ ᴩɪɴ ɪᴛ !")
-        return
-
     is_silent = True
     if len(args) >= 1:
-        is_silent = (
-            args[0].lower() != "notify"
-            or args[0].lower() == "loud"
-            or args[0].lower() == "violent"
-        )
+        is_silent = args[0].lower() not in ("notify", "loud", "violent")
 
-    if prev_message and is_group:
+    if is_group:
         try:
-            bot.pinChatMessage(
+            bot.pin_chat_message(
                 chat.id, prev_message.message_id, disable_notification=is_silent
             )
+            markup = (
+                InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("Xem tin nhắn", url=message_link)]]
+                )
+                if message_link
+                else None
+            )
             msg.reply_text(
-                f"» sᴜᴄᴄᴇssғᴜʟʟʏ ᴩɪɴɴᴇᴅ ᴛʜᴀᴛ ᴍᴇssᴀɢᴇ.\nᴄʟɪᴄᴋ ᴏɴ ᴛʜᴇ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ ᴛᴏ sᴇᴇ ᴛʜᴇ ᴍᴇssᴀɢᴇ.",
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("ᴍᴇssᴀɢᴇ", url=f"{message_link}")]]
-                ),
+                "» Đã ghim tin nhắn thành công!",
+                reply_markup=markup,
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
             )
@@ -626,119 +635,116 @@ def pin(update: Update, context: CallbackContext) -> str:
                 raise
 
         log_message = (
-            f"<b>{html.escape(chat.title)}:</b>\n"
-            f"ᴩɪɴɴᴇᴅ-ᴀ-ᴍᴇssᴀɢᴇ\n"
-            f"<b>ᴩɪɴɴᴇᴅ ʙʏ :</b> {mention_html(user.id, html.escape(user.first_name))}"
+            f"<b>{html.escape(chat.title or '')}:</b>\n"
+            f"#PINNED\n"
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}"
         )
-
         return log_message
+    return ""
 
 
 @bot_admin
 @can_pin
 @user_admin
 @loggable
-def unpin(update: Update, context: CallbackContext):
+def unpin(update: Update, context: CallbackContext) -> str:
     chat = update.effective_chat
     user = update.effective_user
     msg = update.effective_message
-    msg_id = msg.reply_to_message.message_id if msg.reply_to_message else msg.message_id
     unpinner = chat.get_member(user.id)
 
     if (
         not (unpinner.can_pin_messages or unpinner.status == "creator")
         and user.id not in DRAGONS
     ):
-        message.reply_text(
-            "» ʏᴏᴜ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴩɪɴ/ᴜɴᴩɪɴ ᴍᴇssᴀɢᴇs ɪɴ ᴛʜɪs ᴄʜᴀᴛ !"
-        )
-        return
+        msg.reply_text("» Bạn không có quyền ghim hoặc bỏ ghim tin nhắn trong nhóm này!")
+        return ""
 
-    if msg.chat.username:
-        # If chat has a username, use this format
-        link_chat_id = msg.chat.username
-        message_link = f"https://t.me/{link_chat_id}/{msg_id}"
-    elif (str(msg.chat.id)).startswith("-100"):
-        # If chat does not have a username, use this
-        link_chat_id = (str(msg.chat.id)).replace("-100", "")
+    prev_message = msg.reply_to_message
+    msg_id = prev_message.message_id if prev_message else msg.message_id
+
+    message_link = None
+    if chat.username:
+        message_link = f"https://t.me/{chat.username}/{msg_id}"
+    elif str(chat.id).startswith("-100"):
+        link_chat_id = str(chat.id).replace("-100", "")
         message_link = f"https://t.me/c/{link_chat_id}/{msg_id}"
 
     is_group = chat.type not in ("private", "channel")
-    prev_message = update.effective_message.reply_to_message
 
     if prev_message and is_group:
         try:
-            context.bot.unpinChatMessage(chat.id, prev_message.message_id)
-            msg.reply_text(
-                f"» sᴜᴄᴄᴇssғᴜʟʟʏ ᴜɴᴩɪɴɴᴇᴅ <a href='{message_link}'> ᴛʜɪs ᴩɪɴɴᴇᴅ ᴍᴇssᴀɢᴇ</a>.",
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
+            context.bot.unpin_chat_message(chat.id, prev_message.message_id)
+            if message_link:
+                msg.reply_text(
+                    f"» Đã bỏ ghim <a href='{message_link}'>tin nhắn này</a>.",
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+            else:
+                msg.reply_text("» Đã bỏ ghim tin nhắn được chọn.")
         except BadRequest as excp:
             if excp.message != "Chat_not_modified":
                 raise
 
-    if not prev_message and is_group:
+    elif not prev_message and is_group:
         try:
-            context.bot.unpinChatMessage(chat.id)
-            msg.reply_text("» sᴜᴄᴄᴇssғᴜʟʟʏ ᴜɴᴩɪɴɴᴇᴅ ᴛʜᴇ ʟᴀsᴛ ᴩɪɴɴᴇᴅ ᴍᴇssᴀɢᴇ.")
+            context.bot.unpin_chat_message(chat.id)
+            msg.reply_text("» Đã bỏ ghim tin nhắn ghim gần nhất.")
         except BadRequest as excp:
             if excp.message == "Message to unpin not found":
                 msg.reply_text(
-                    "» ɪ ᴄᴀɴ'ᴛ ᴜɴᴩɪɴ ᴛʜᴀᴛ ᴍᴇssᴀɢᴇ, ᴍᴀʏʙᴇ ᴛʜᴀᴛ ᴍᴇssᴀɢᴇ ɪs ᴛᴏᴏ ᴏʟᴅ ᴏʀ ᴍᴀʏʙᴇ sᴏᴍᴇᴏɴᴇ ᴀʟʀᴇᴀᴅʏ ᴜɴᴩɪɴɴᴇᴅ ɪᴛ."
+                    "» Không tìm thấy tin nhắn đã ghim nào để gỡ!"
                 )
             else:
                 raise
 
     log_message = (
-        f"<b>{html.escape(chat.title)}:</b>\n"
-        f"ᴜɴᴩɪɴɴᴇᴅ-ᴀ-ᴍᴇssᴀɢᴇ\n"
-        f"<b>ᴜɴᴩɪɴɴᴇᴅ ʙʏ :</b> {mention_html(user.id, html.escape(user.first_name))}"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
+        f"#UNPINNED\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}"
     )
 
     return log_message
 
 
 @bot_admin
-def pinned(update: Update, context: CallbackContext) -> str:
+def pinned(update: Update, context: CallbackContext):
     bot = context.bot
     msg = update.effective_message
     msg_id = (
-        update.effective_message.reply_to_message.message_id
-        if update.effective_message.reply_to_message
-        else update.effective_message.message_id
+        msg.reply_to_message.message_id
+        if msg.reply_to_message
+        else msg.message_id
     )
 
-    chat = bot.getChat(chat_id=msg.chat.id)
+    chat = bot.get_chat(chat_id=msg.chat.id)
     if chat.pinned_message:
         pinned_id = chat.pinned_message.message_id
+        message_link = None
         if msg.chat.username:
-            link_chat_id = msg.chat.username
-            message_link = f"https://t.me/{link_chat_id}/{pinned_id}"
-        elif (str(msg.chat.id)).startswith("-100"):
-            link_chat_id = (str(msg.chat.id)).replace("-100", "")
+            message_link = f"https://t.me/{msg.chat.username}/{pinned_id}"
+        elif str(msg.chat.id).startswith("-100"):
+            link_chat_id = str(msg.chat.id).replace("-100", "")
             message_link = f"https://t.me/c/{link_chat_id}/{pinned_id}"
 
+        markup = (
+            InlineKeyboardMarkup(
+                [[InlineKeyboardButton(text="Xem tin nhắn", url=message_link)]]
+            )
+            if message_link
+            else None
+        )
         msg.reply_text(
-            f"ᴩɪɴɴᴇᴅ ᴏɴ {html.escape(chat.title)}.",
+            f"» Tin nhắn đang được ghim tại <b>{html.escape(chat.title or '')}</b>.",
             reply_to_message_id=msg_id,
             parse_mode=ParseMode.HTML,
             disable_web_page_preview=True,
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            text="ᴍᴇssᴀɢᴇ",
-                            url=f"https://t.me/{link_chat_id}/{pinned_id}",
-                        )
-                    ]
-                ]
-            ),
+            reply_markup=markup,
         )
-
     else:
         msg.reply_text(
-            f"» ᴛʜᴇʀᴇ's ɴᴏ ᴩɪɴɴᴇᴅ ᴍᴇssᴀɢᴇ ɪɴ <b>{html.escape(chat.title)}!</b>",
+            f"» Hiện không có tin nhắn nào được ghim trong <b>{html.escape(chat.title or '')}</b>!",
             parse_mode=ParseMode.HTML,
         )
 
@@ -755,113 +761,103 @@ def invite(update: Update, context: CallbackContext):
     elif chat.type in [chat.SUPERGROUP, chat.CHANNEL]:
         bot_member = chat.get_member(bot.id)
         if bot_member.can_invite_users:
-            invitelink = bot.exportChatInviteLink(chat.id)
+            invitelink = bot.export_chat_invite_link(chat.id)
             update.effective_message.reply_text(invitelink)
         else:
             update.effective_message.reply_text(
-                "» ɪ ᴅᴏɴ'ᴛ ʜᴀᴠᴇ ᴩᴇʀᴍɪssɪᴏɴs ᴛᴏ ᴀᴄᴄᴇss ɪɴᴠɪᴛᴇ ʟɪɴᴋs !",
+                "» Tôi không có quyền tạo hoặc truy cập liên kết mời của nhóm!"
             )
     else:
         update.effective_message.reply_text(
-            "» ɪ ᴄᴀɴ ᴏɴʟʏ ɢɪᴠᴇ ɪɴᴠɪᴛᴇ ʟɪɴᴋs ғᴏʀ ɢʀᴏᴜᴩs ᴀɴᴅ ᴄʜᴀɴɴᴇʟs !",
+            "» Lệnh này chỉ hỗ trợ cho Siêu nhóm (Supergroup) và Kênh (Channel)!"
         )
 
 
 @connection_status
-def adminlist(update, context):
-    chat = update.effective_chat  # type: Optional[Chat] -> unused variable
-    user = update.effective_user  # type: Optional[User]
-    args = context.args  # -> unused variable
+def adminlist(update: Update, context: CallbackContext):
     bot = context.bot
+    chat = update.effective_chat
 
     if update.effective_message.chat.type == "private":
         send_message(
             update.effective_message,
-            "» ᴛʜɪs ᴄᴏᴍᴍᴀɴᴅ ᴄᴀɴ ᴏɴʟʏ ʙᴇ ᴜsᴇᴅ ɪɴ ɢʀᴏᴜᴩ's ɴᴏᴛ ɪɴ ᴩᴍ.",
+            "» Lệnh này chỉ sử dụng được trong nhóm chat!",
         )
         return
 
-    update.effective_chat
-    chat_id = update.effective_chat.id
-    chat_name = update.effective_message.chat.title  # -> unused variable
+    chat_id = chat.id
 
     try:
         msg = update.effective_message.reply_text(
-            "» ғᴇᴛᴄʜɪɴɢ ᴀᴅᴍɪɴs ʟɪsᴛ...",
+            "» Đang tải danh sách Quản trị viên...",
             parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
         )
     except BadRequest:
         msg = update.effective_message.reply_text(
-            "» ғᴇᴛᴄʜɪɴɢ ᴀᴅᴍɪɴs ʟɪsᴛ...",
+            "» Đang tải danh sách Quản trị viên...",
             quote=False,
             parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
         )
 
-    administrators = bot.getChatAdministrators(chat_id)
-    text = "ᴀᴅᴍɪɴs ɪɴ <b>{}</b>:".format(html.escape(update.effective_chat.title))
+    administrators = bot.get_chat_administrators(chat_id)
+    text = "Danh sách Quản trị viên tại <b>{}</b>:".format(
+        html.escape(chat.title or "")
+    )
 
+    human_admins = []
     for admin in administrators:
+        if not admin.user.is_bot:
+            human_admins.append(admin)
+
+    for admin in human_admins:
         user = admin.user
         status = admin.status
         custom_title = admin.custom_title
 
-        if user.first_name == "":
-            name = "☠ ᴅᴇʟᴇᴛᴇᴅ ᴀᴄᴄᴏᴜɴᴛ"
+        if not user.first_name:
+            name = "☠ Tài khoản đã xóa"
         else:
-            name = "{}".format(
-                mention_html(
-                    user.id,
-                    html.escape(user.first_name + " " + (user.last_name or "")),
-                ),
+            name = mention_html(
+                user.id,
+                html.escape(user.first_name + (" " + user.last_name if user.last_name else "")),
             )
 
-        if user.is_bot:
-            administrators.remove(admin)
-            continue
-
-        # if user.username:
-        #    name = escape_markdown("@" + user.username)
         if status == "creator":
-            text += "\n 🥀 ᴏᴡɴᴇʀ :"
-            text += "\n<code> • </code>{}\n".format(name)
-
+            text += "\n 🥀 <b>Chủ nhóm:</b>"
+            text += f"\n<code> • </code>{name}\n"
             if custom_title:
                 text += f"<code> ┗━ {html.escape(custom_title)}</code>\n"
 
-    text += "\n💫 ᴀᴅᴍɪɴs :"
+    text += "\n💫 <b>Quản trị viên:</b>"
 
     custom_admin_list = {}
     normal_admin_list = []
 
-    for admin in administrators:
+    for admin in human_admins:
         user = admin.user
         status = admin.status
         custom_title = admin.custom_title
 
-        if user.first_name == "":
-            name = "☠ ᴅᴇʟᴇᴛᴇᴅ ᴀᴄᴄᴏᴜɴᴛ"
+        if not user.first_name:
+            name = "☠ Tài khoản đã xóa"
         else:
-            name = "{}".format(
-                mention_html(
-                    user.id,
-                    html.escape(user.first_name + " " + (user.last_name or "")),
-                ),
+            name = mention_html(
+                user.id,
+                html.escape(user.first_name + (" " + user.last_name if user.last_name else "")),
             )
-        # if user.username:
-        #    name = escape_markdown("@" + user.username)
+
         if status == "administrator":
             if custom_title:
-                try:
-                    custom_admin_list[custom_title].append(name)
-                except KeyError:
-                    custom_admin_list.update({custom_title: [name]})
+                custom_admin_list.setdefault(custom_title, []).append(name)
             else:
                 normal_admin_list.append(name)
 
     for admin in normal_admin_list:
-        text += "\n<code> • </code>{}".format(admin)
+        text += f"\n<code> • </code>{admin}"
 
-    for admin_group in custom_admin_list.copy():
+    for admin_group in list(custom_admin_list.keys()):
         if len(custom_admin_list[admin_group]) == 1:
             text += "\n<code> • </code>{} | <code>{}</code>".format(
                 custom_admin_list[admin_group][0],
@@ -871,39 +867,37 @@ def adminlist(update, context):
 
     text += "\n"
     for admin_group, value in custom_admin_list.items():
-        text += "\n🔮 <code>{}</code>".format(admin_group)
+        text += f"\n🔮 <code>{html.escape(admin_group)}</code>"
         for admin in value:
-            text += "\n<code> • </code>{}".format(admin)
+            text += f"\n<code> • </code>{admin}"
         text += "\n"
 
     try:
         msg.edit_text(text, parse_mode=ParseMode.HTML)
-    except BadRequest:  # if original message is deleted
+    except BadRequest:
         return
 
 
 __help__ = """
-*User Commands*:
-» /admins*:* list of admins in the chat
-» /pinned*:* to get the current pinned message.
+*Lệnh dành cho thành viên:*
+ ❍ /admins*:* Xem danh sách Chủ nhóm và Quản trị viên trong nhóm.
+ ❍ /pinned*:* Xem tin nhắn đang được ghim hiện tại.
 
-*The Following Commands are Admins only:* 
-» /pin*:* silently pins the message replied to - add `'loud'` or `'notify'` to give notifs to users
-» /unpin*:* unpins the currently pinned message
-» /invitelink*:* gets invitelink
-» /promote*:* promotes the user replied to
-» /lowpromote*:* promotes the user replied to with half rights
-» /fullpromote*:* promotes the user replied to with full rights
-» /demote*:* demotes the user replied to
-» /title <title here>*:* sets a custom title for an admin that the bot promoted
-» /admincache*:* force refresh the admins list
-» /del*:* deletes the message you replied to
-» /purge*:* deletes all messages between this and the replied to message.
-» /purge <integer X>*:* deletes the replied message, and X messages following it if replied to a message.
-» /setgtitle <text>*:* set group title
-» /setgpic*:* reply to an image to set as group photo
-» /setdesc*:* Set group description
-» /setsticker*:* Set group sticker
+*Chỉ dành cho Quản trị viên:*
+ ❍ /pin*:* Reply tin nhắn để ghim im lặng (thêm `notify` hoặc `loud` để gửi thông báo đến mọi người).
+ ❍ /unpin*:* Bỏ ghim tin nhắn đang được ghim (hoặc reply tin nhắn cụ thể để bỏ ghim).
+ ❍ /invitelink*:* Lấy liên kết mời tham gia nhóm.
+ ❍ /promote*:* Bổ nhiệm thành viên làm Quản trị viên (quyền tiêu chuẩn).
+ ❍ /lowpromote*:* Bổ nhiệm Quản trị viên với quyền cơ bản.
+ ❍ /fullpromote*:* Bổ nhiệm Quản trị viên với toàn bộ quyền hạn.
+ ❍ /demote*:* Bãi nhiệm quyền Quản trị viên của thành viên.
+ ❍ /title <danh hiệu>*:* Đặt danh hiệu (tối đa 16 ký tự) cho Quản trị viên do bot bổ nhiệm.
+ ❍ /admincache*:* Làm mới bộ nhớ đệm danh sách Quản trị viên.
+ ❍ /setgtitle <tên mới>*:* Đổi tên nhóm chat.
+ ❍ /setgpic*:* Reply hình ảnh để đặt làm ảnh đại diện nhóm.
+ ❍ /delgpic*:* Xóa ảnh đại diện hiện tại của nhóm.
+ ❍ /setdesc <mô tả>*:* Cập nhật phần giới thiệu/mô tả của nhóm.
+ ❍ /setsticker*:* Reply nhãn dán để đặt làm bộ sticker của nhóm.
 """
 
 SET_DESC_HANDLER = CommandHandler("setdesc", set_desc, run_async=True)
@@ -955,9 +949,14 @@ dispatcher.add_handler(DEMOTE_HANDLER)
 dispatcher.add_handler(SET_TITLE_HANDLER)
 dispatcher.add_handler(ADMIN_REFRESH_HANDLER)
 
-__mod_name__ = "Aᴅᴍɪɴs"
+__mod_name__ = "Admins"
 __command_list__ = [
-    "setdesc" "setsticker" "setgpic" "delgpic" "setgtitle" "adminlist",
+    "setdesc",
+    "setsticker",
+    "setgpic",
+    "delgpic",
+    "setgtitle",
+    "adminlist",
     "admins",
     "invitelink",
     "promote",
