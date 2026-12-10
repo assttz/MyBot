@@ -110,6 +110,14 @@ USER_HISTORY_CACHE: Dict[int, Tuple[str, str]] = {}
 MAX_HISTORY_CACHE_SIZE = 20000
 XP_FLUSH_INTERVAL_SECONDS = 30  # Gom nhóm ghi DB mỗi 30 giây 1 lần
 
+# ==============================================================================
+# CHỐNG SPAM LỆNH /rank (COOLDOWN 30s + GIỚI HẠN 2 LUỒNG VẼ ẢNH CÙNG LÚC)
+# ==============================================================================
+_RANK_COOLDOWN_LOCK = threading.Lock()
+RANK_USER_COOLDOWN: Dict[Tuple[int, int], float] = {}
+RANK_COOLDOWN_SECONDS = 30.0
+_RANK_RENDER_SEMAPHORE = threading.Semaphore(2)
+
 CULTIVATION_REALMS = [
     "Phàm Nhân",       # Lv 1 - 10
     "Bàn Huyết",       # Lv 11 - 20
@@ -1716,6 +1724,32 @@ def rank_command(update: Update, context: CallbackContext):
 
     target_id = user.id
     is_creator = _is_chat_creator(chat, target_id)
+
+    # Kiểm tra hồi chiêu 30 giây cho từng thành viên (miễn trừ Chủ nhóm)
+    if not is_creator:
+        now = time.time()
+        cd_key = (chat.id, target_id)
+        with _RANK_COOLDOWN_LOCK:
+            last_used = RANK_USER_COOLDOWN.get(cd_key, 0.0)
+            elapsed = now - last_used
+            if elapsed < RANK_COOLDOWN_SECONDS:
+                wait_sec = int(RANK_COOLDOWN_SECONDS - elapsed) + 1
+                warn_msg = message.reply_text(
+                    f"⏳ Vui lòng đợi <b>{wait_sec} giây</b> nữa mới có thể xem lại thẻ cấp độ!",
+                    parse_mode=ParseMode.HTML,
+                    skip_cleanup=True,
+                )
+                if context.job_queue:
+                    context.job_queue.run_once(
+                        _delete_rank_msg_job,
+                        when=5,
+                        context=(chat.id, warn_msg.message_id),
+                    )
+                return
+            if len(RANK_USER_COOLDOWN) > 10000:
+                RANK_USER_COOLDOWN.clear()
+            RANK_USER_COOLDOWN[cd_key] = now
+
     total_xp = 0
     msg_count = 0
     rank_pos = 1
@@ -1792,15 +1826,18 @@ def rank_command(update: Update, context: CallbackContext):
         pass
 
     display_name = user.full_name or user.first_name or str(target_id)
-    card_img = generate_anime_rank_card(
-        name=display_name,
-        level=level,
-        rank_pos=rank_pos,
-        cur_xp=cur_xp,
-        req_xp=req_xp,
-        avatar_bytes=avatar_bytes,
-        is_creator=is_creator,
-    )
+
+    # Giới hạn tối đa 2 luồng vẽ ảnh cùng lúc để chống tràn RAM trên Render
+    with _RANK_RENDER_SEMAPHORE:
+        card_img = generate_anime_rank_card(
+            name=display_name,
+            level=level,
+            rank_pos=rank_pos,
+            cur_xp=cur_xp,
+            req_xp=req_xp,
+            avatar_bytes=avatar_bytes,
+            is_creator=is_creator,
+        )
 
     user_link = mention_html(target_id, html.escape(display_name))
     if is_creator:
