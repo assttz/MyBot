@@ -8,7 +8,7 @@ from platform import python_version as y
 from sys import argv
 
 from pyrogram import __version__ as pyrover
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
 from telegram import __version__ as telever
 from telegram.error import (
     BadRequest,
@@ -24,6 +24,7 @@ from telegram.ext import (
     CommandHandler,
     Filters,
     MessageHandler,
+    TypeHandler,
 )
 from telegram.ext.dispatcher import DispatcherHandlerStop
 from telegram.utils.helpers import escape_markdown
@@ -706,24 +707,23 @@ def migrate_chats(update: Update, context: CallbackContext):
     raise DispatcherHandlerStop
 
 
-# Lưu lại ID tin nhắn gần nhất của bot theo từng nhóm chat để tự động xóa khi gửi tin mới
+# 1. Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (kể cả reply_text)
 LAST_BOT_MSG = {}
 
-_orig_send_message = dispatcher.bot.send_message
-_orig_send_photo = dispatcher.bot.send_photo
-_orig_send_video = dispatcher.bot.send_video
-_orig_send_animation = dispatcher.bot.send_animation
-_orig_send_document = dispatcher.bot.send_document
+_orig_bot_send_message = Bot.send_message
+_orig_bot_send_photo = Bot.send_photo
+_orig_bot_send_video = Bot.send_video
+_orig_bot_send_animation = Bot.send_animation
+_orig_bot_send_document = Bot.send_document
 
 
-def _track_and_cleanup_bot_msg(chat_id, sent_msg):
+def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
     try:
-        # Chỉ áp dụng tự xóa trong nhóm chat (chat_id < 0), giữ nguyên lịch sử trong chat riêng
         if isinstance(chat_id, int) and chat_id < 0 and sent_msg:
             prev_msg_id = LAST_BOT_MSG.get(chat_id)
             if prev_msg_id and prev_msg_id != sent_msg.message_id:
                 try:
-                    dispatcher.bot.delete_message(chat_id=chat_id, message_id=prev_msg_id)
+                    bot_instance.delete_message(chat_id=chat_id, message_id=prev_msg_id)
                 except Exception:
                     pass
             LAST_BOT_MSG[chat_id] = sent_msg.message_id
@@ -731,46 +731,68 @@ def _track_and_cleanup_bot_msg(chat_id, sent_msg):
         pass
 
 
-def _wrapped_send_message(*args, **kwargs):
-    sent = _orig_send_message(*args, **kwargs)
+def _wrapped_bot_send_message(self, *args, **kwargs):
+    sent = _orig_bot_send_message(self, *args, **kwargs)
     chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(chat_id, sent)
+    _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
-def _wrapped_send_photo(*args, **kwargs):
-    sent = _orig_send_photo(*args, **kwargs)
+def _wrapped_bot_send_photo(self, *args, **kwargs):
+    sent = _orig_bot_send_photo(self, *args, **kwargs)
     chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(chat_id, sent)
+    _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
-def _wrapped_send_video(*args, **kwargs):
-    sent = _orig_send_video(*args, **kwargs)
+def _wrapped_bot_send_video(self, *args, **kwargs):
+    sent = _orig_bot_send_video(self, *args, **kwargs)
     chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(chat_id, sent)
+    _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
-def _wrapped_send_animation(*args, **kwargs):
-    sent = _orig_send_animation(*args, **kwargs)
+def _wrapped_bot_send_animation(self, *args, **kwargs):
+    sent = _orig_bot_send_animation(self, *args, **kwargs)
     chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(chat_id, sent)
+    _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
-def _wrapped_send_document(*args, **kwargs):
-    sent = _orig_send_document(*args, **kwargs)
+def _wrapped_bot_send_document(self, *args, **kwargs):
+    sent = _orig_bot_send_document(self, *args, **kwargs)
     chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    _track_and_cleanup_bot_msg(chat_id, sent)
+    _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
-dispatcher.bot.send_message = _wrapped_send_message
-dispatcher.bot.send_photo = _wrapped_send_photo
-dispatcher.bot.send_video = _wrapped_send_video
-dispatcher.bot.send_animation = _wrapped_send_animation
-dispatcher.bot.send_document = _wrapped_send_document
+Bot.send_message = _wrapped_bot_send_message
+Bot.send_photo = _wrapped_bot_send_photo
+Bot.send_video = _wrapped_bot_send_video
+Bot.send_animation = _wrapped_bot_send_animation
+Bot.send_document = _wrapped_bot_send_document
+
+
+# 2. Tự động xóa toàn bộ tin nhắn lệnh (/...) của Admin trong nhóm chat
+def auto_delete_admin_command(update: Update, context: CallbackContext):
+    msg = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+    if not msg or not chat or not user or chat.type == "private":
+        return
+    if msg.text and msg.text.startswith("/"):
+        if is_user_admin(chat, user.id):
+            context.job_queue.run_once(
+                lambda ctx: _safe_delete(ctx.bot, chat.id, msg.message_id),
+                when=0.5,
+            )
+
+
+def _safe_delete(bot, chat_id, message_id):
+    try:
+        bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        pass
 
 
 def main():
@@ -794,6 +816,9 @@ def main():
     )
 
     migrate_handler = MessageHandler(Filters.status_update.migrate, migrate_chats)
+
+    # Bắt và xóa mọi lệnh của Admin ở group -100 (chạy song song, không chặn các lệnh bên dưới)
+    dispatcher.add_handler(TypeHandler(Update, auto_delete_admin_command), group=-100)
 
     dispatcher.add_handler(start_handler)
     dispatcher.add_handler(help_handler)
