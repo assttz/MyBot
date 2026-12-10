@@ -21,21 +21,11 @@ from FallenRobot.modules.warns import warn
 BLACKLIST_GROUP = 11
 
 
-def delete_admin_cmd(chat, message):
-    """Tự động xóa tin nhắn lệnh của Admin trong nhóm chat sau khi thực thi."""
-    if chat.type != "private":
-        try:
-            message.delete()
-        except BadRequest:
-            pass
-
-
 @user_admin
 @typing_action
 def blacklist(update, context):
     chat = update.effective_chat
     user = update.effective_user
-    msg = update.effective_message
     args = context.args
 
     conn = connected(context.bot, update, chat, user.id, need_admin=False)
@@ -61,19 +51,16 @@ def blacklist(update, context):
             filter_list += " - <code>{}</code>\n".format(html.escape(trigger))
 
     if filter_list == header:
-        context.bot.send_message(
-            chat.id,
+        send_message(
+            update.effective_message,
             "Chưa có từ cấm nào trong <b>{}</b>!".format(html.escape(chat_name)),
             parse_mode=ParseMode.HTML,
         )
-        delete_admin_cmd(chat, msg)
         return
 
     split_text = split_message(filter_list)
     for text in split_text:
-        context.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML)
-
-    delete_admin_cmd(chat, msg)
+        send_message(update.effective_message, text, parse_mode=ParseMode.HTML)
 
 
 @user_admin
@@ -104,8 +91,8 @@ def add_blacklist(update, context):
             sql.add_to_blacklist(chat_id, trigger.lower())
 
         if len(to_blacklist) == 1:
-            context.bot.send_message(
-                chat.id,
+            send_message(
+                update.effective_message,
                 "Đã thêm từ cấm <code>{}</code> vào nhóm <b>{}</b>!".format(
                     html.escape(to_blacklist[0]), html.escape(chat_name)
                 ),
@@ -113,8 +100,8 @@ def add_blacklist(update, context):
             )
 
         else:
-            context.bot.send_message(
-                chat.id,
+            send_message(
+                update.effective_message,
                 "Đã thêm <code>{}</code> từ cấm vào nhóm <b>{}</b>!".format(
                     len(to_blacklist), html.escape(chat_name)
                 ),
@@ -122,12 +109,10 @@ def add_blacklist(update, context):
             )
 
     else:
-        context.bot.send_message(
-            chat.id,
+        send_message(
+            update.effective_message,
             "Vui lòng nhập từ hoặc cụm từ bạn muốn thêm vào danh sách cấm.",
         )
-
-    delete_admin_cmd(chat, msg)
 
 
 @user_admin
@@ -162,21 +147,21 @@ def unblacklist(update, context):
 
         if len(to_unblacklist) == 1:
             if successful:
-                context.bot.send_message(
-                    chat.id,
+                send_message(
+                    update.effective_message,
                     "Đã xóa <code>{}</code> khỏi danh sách cấm trong <b>{}</b>!".format(
                         html.escape(to_unblacklist[0]), html.escape(chat_name)
                     ),
                     parse_mode=ParseMode.HTML,
                 )
             else:
-                context.bot.send_message(
-                    chat.id, "Từ này không nằm trong danh sách cấm!"
+                send_message(
+                    update.effective_message, "Từ này không nằm trong danh sách cấm!"
                 )
 
         elif successful == len(to_unblacklist):
-            context.bot.send_message(
-                chat.id,
+            send_message(
+                update.effective_message,
                 "Đã xóa <code>{}</code> từ khỏi danh sách cấm trong <b>{}</b>!".format(
                     successful, html.escape(chat_name)
                 ),
@@ -184,27 +169,25 @@ def unblacklist(update, context):
             )
 
         elif not successful:
-            context.bot.send_message(
-                chat.id,
+            send_message(
+                update.effective_message,
                 "Không có từ nào trong số này tồn tại trong danh sách cấm nên không thể xóa.",
                 parse_mode=ParseMode.HTML,
             )
 
         else:
-            context.bot.send_message(
-                chat.id,
+            send_message(
+                update.effective_message,
                 "Đã xóa <code>{}</code> từ khỏi danh sách cấm. Có {} từ không tồn tại nên được bỏ qua.".format(
                     successful, len(to_unblacklist) - successful
                 ),
                 parse_mode=ParseMode.HTML,
             )
     else:
-        context.bot.send_message(
-            chat.id,
+        send_message(
+            update.effective_message,
             "Vui lòng nhập từ hoặc cụm từ bạn muốn xóa khỏi danh sách cấm!",
         )
-
-    delete_admin_cmd(chat, msg)
 
 
 @loggable
@@ -213,7 +196,6 @@ def unblacklist(update, context):
 def blacklist_mode(update, context):
     chat = update.effective_chat
     user = update.effective_user
-    msg = update.effective_message
     args = context.args
 
     conn = connected(context.bot, update, chat, user.id, need_admin=True)
@@ -222,15 +204,15 @@ def blacklist_mode(update, context):
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
     else:
-        if msg.chat.type == "private":
+        if update.effective_message.chat.type == "private":
             send_message(
-                msg,
+                update.effective_message,
                 "Lệnh này chỉ có thể sử dụng trong nhóm chat, không dùng trong tin nhắn riêng.",
             )
             return ""
         chat = update.effective_chat
         chat_id = update.effective_chat.id
-        chat_name = msg.chat.title
+        chat_name = update.effective_message.chat.title
 
     if args:
         if args[0].lower() in ["off", "nothing", "no"]:
@@ -249,11 +231,10 @@ def blacklist_mode(update, context):
             settypeblacklist = "cấm người gửi khỏi nhóm"
             sql.set_blacklist_strength(chat_id, 5, "0")
         else:
-            context.bot.send_message(
-                chat.id,
+            send_message(
+                update.effective_message,
                 "Chỉ hỗ trợ các chế độ: off / del / warn / mute / ban!",
             )
-            delete_admin_cmd(chat, msg)
             return ""
         if conn:
             text = "Đã đổi chế độ xử lý từ cấm thành: `{}` trong *{}*!".format(
@@ -261,8 +242,7 @@ def blacklist_mode(update, context):
             )
         else:
             text = "Đã đổi chế độ xử lý từ cấm thành: `{}`!".format(settypeblacklist)
-        context.bot.send_message(chat.id, text, parse_mode="markdown")
-        delete_admin_cmd(chat, msg)
+        send_message(update.effective_message, text, parse_mode="markdown")
         return (
             "<b>{}:</b>\n"
             "<b>Quản trị viên:</b> {}\n"
@@ -292,8 +272,7 @@ def blacklist_mode(update, context):
             )
         else:
             text = "Chế độ xử lý từ cấm hiện tại: *{}*.".format(settypeblacklist)
-        context.bot.send_message(chat.id, text, parse_mode=ParseMode.MARKDOWN)
-        delete_admin_cmd(chat, msg)
+        send_message(update.effective_message, text, parse_mode=ParseMode.MARKDOWN)
     return ""
 
 
