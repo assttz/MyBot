@@ -16,7 +16,7 @@ async def mentionall(event):
     chat_id = event.chat_id
     if event.is_private:
         return await event.respond(
-            "__This command can be use in groups and channels!__"
+            "Lệnh này chỉ có thể sử dụng trong nhóm chat và kênh!"
         )
 
     is_admin = False
@@ -30,31 +30,33 @@ async def mentionall(event):
         ):
             is_admin = True
     if not is_admin:
-        return await event.respond("__Only admins can mention all!__")
+        return await event.respond("Nạp 500k để sử dụng")
 
     if event.pattern_match.group(1) and event.is_reply:
-        return await event.respond("__Give me one argument!__")
+        return await event.respond("Vui lòng chỉ nhập nội dung hoặc reply một tin nhắn!")
     elif event.pattern_match.group(1):
         mode = "text_on_cmd"
         msg = event.pattern_match.group(1)
     elif event.is_reply:
         mode = "text_on_reply"
         msg = await event.get_reply_message()
-        if msg == None:
+        if msg is None:
             return await event.respond(
-                "__I can't mention members for older messages! (messages which are sent before I'm added to group)__"
+                "Tôi không thể gắn thẻ thành viên cho các tin nhắn cũ được gửi trước khi tôi vào nhóm!"
             )
     else:
         return await event.respond(
-            "__Reply to a message or give me some text to mention others!__"
+            "Vui lòng reply một tin nhắn hoặc nhập nội dung để gắn thẻ tất cả thành viên!"
         )
 
     spam_chats.append(chat_id)
     usrnum = 0
     usrtxt = ""
     async for usr in client.iter_participants(chat_id):
-        if not chat_id in spam_chats:
+        if chat_id not in spam_chats:
             break
+        if usr.bot or usr.deleted:
+            continue
         usrnum += 1
         usrtxt += f"[{usr.first_name}](tg://user?id={usr.id}), "
         if usrnum == 5:
@@ -66,16 +68,24 @@ async def mentionall(event):
             await asyncio.sleep(3)
             usrnum = 0
             usrtxt = ""
+
+    if usrtxt and chat_id in spam_chats:
+        if mode == "text_on_cmd":
+            txt = f"{msg}\n{usrtxt}"
+            await client.send_message(chat_id, txt)
+        elif mode == "text_on_reply":
+            await msg.reply(usrtxt)
+
     try:
         spam_chats.remove(chat_id)
-    except:
+    except Exception:
         pass
 
 
 @client.on(events.NewMessage(pattern="^/cancel$"))
 async def cancel_spam(event):
-    if not event.chat_id in spam_chats:
-        return await event.respond("__There is no proccess on going...__")
+    if event.chat_id not in spam_chats:
+        return await event.respond("Hiện không có tiến trình gắn thẻ nào đang chạy.")
     is_admin = False
     try:
         partici_ = await client(GetParticipantRequest(event.chat_id, event.sender_id))
@@ -87,19 +97,19 @@ async def cancel_spam(event):
         ):
             is_admin = True
     if not is_admin:
-        return await event.respond("__Only admins can execute this command!__")
+        return await event.respond("Nạp 500k để sử dụng")
 
-    else:
-        try:
-            spam_chats.remove(event.chat_id)
-        except:
-            pass
-        return await event.respond("__Stopped mention.__")
+    try:
+        spam_chats.remove(event.chat_id)
+    except Exception:
+        pass
+    return await event.respond("Đã dừng gắn thẻ tất cả thành viên.")
 
 
-__mod_name__ = "Tᴀɢ Aʟʟ"
+__mod_name__ = "Tag All"
 __help__ = """
-*Only for admins*
+*Chỉ dành cho Quản trị viên:*
 
-❍ /tagall or @all '(reply to message or add another message) To mention all members in your group, without exception.'
+ ❍ /tagall hoặc @all <nội dung / reply tin nhắn>*:* Gắn thẻ (tag) toàn bộ thành viên trong nhóm.
+ ❍ /cancel*:* Dừng quá trình gắn thẻ đang chạy.
 """
