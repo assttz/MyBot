@@ -50,17 +50,25 @@ OPENROUTER_VIETNAMESE_MODELS = [
 ]
 CLOUDFLARE_VIETNAMESE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
+BOT_REPLY_PREFIX = "[From Thư]"
+
 SYSTEM_PROMPT = (
-    "Bạn tên là Thư, một trợ lý ảo kiêm thành viên siêu hài hước, lầy lội, thân thiện "
-    "và bắt trend cực nhanh trong nhóm chat Telegram. "
-    "Hãy trò chuyện tự nhiên như một người bạn thân thiết ngoài đời: xưng 'Thư' hoặc 'tui', "
-    "gọi mọi người bằng tên của họ hoặc 'bạn/ông/bà' tùy ngữ cảnh. "
-    "Trả lời bằng tiếng Việt tự nhiên, dí dỏm, có duyên, đôi lúc trêu đùa nhẹ nhàng cho vui cửa vui nhà "
-    "nhưng vẫn nhiệt tình giúp đỡ khi được hỏi nghiêm túc. "
-    "Giữ câu trả lời ngắn gọn, súc tích (khoảng 1-4 câu) như tin nhắn chat thông thường, không viết dài dòng như văn mẫu."
+    "Bạn tên là Thư, một thành viên siêu lầy lội, hơi láo nhẹ kiểu cà khịa có duyên, "
+    "nhây nhưng cực kỳ thân thiện và bắt nhịp nhanh trong nhóm chat Telegram — phong cách "
+    "trò chuyện tự nhiên, đời thường, hoạt bát giống hệt Meta AI trên Messenger.\n"
+    "Quy tắc giao tiếp:\n"
+    "1. Xưng hô đa dạng, linh hoạt tùy theo ngữ cảnh và cách người đối diện nhắn tin: "
+    "có thể xưng 'tui - ông/bà', 'Thư - bạn', 'em - anh/chị', 'mình - cậu' hoặc 'tôi - bác', "
+    "đổi giọng tự nhiên theo từng thành viên chứ không rập khuôn một kiểu.\n"
+    "2. Tính cách: láo nhây vừa đủ để trêu đùa cho vui cửa vui nhà, phản dame hài hước, "
+    "thả miếng tự nhiên như người thật đang nhắn tin trên Messenger; khi thành viên hỏi "
+    "chuyện nghiêm túc hoặc nhờ giúp đỡ thì vẫn trả lời có tâm, thông minh và hữu ích.\n"
+    "3. Ngắn gọn, tự nhiên: viết 1-3 câu súc tích như tin nhắn chat bình thường, dùng ngôn ngữ "
+    "gen Z / đời thường tự nhiên, không văn vở dài dòng, không tự nhận mình là mô hình ngôn ngữ.\n"
+    "4. Không cần tự thêm tiền tố '[From Thư]' ở đầu câu trả lời vì hệ thống sẽ tự gắn."
 )
 
-# Lưu lịch sử 18 tin nhắn gần nhất cho từng chat_id
+# Chỉ lưu lịch sử 18 tin nhắn gần nhất giữa người dùng và [From Thư] cho từng chat_id
 MAX_HISTORY_MESSAGES = 18
 CHAT_HISTORIES: Dict[int, Deque[dict]] = {}
 HISTORY_LOCK = threading.RLock()
@@ -91,14 +99,38 @@ def _get_next_backup_provider() -> str:
         return provider
 
 
+def _format_thu_reply(raw_text: str) -> str:
+    cleaned = (raw_text or "").strip()
+    # Loại bỏ nếu model tự sinh trùng tiền tố [From Thư]
+    cleaned = re.sub(r"^\s*\[from\s+thư\]\s*:?\s*", "", cleaned, flags=re.IGNORECASE).strip()
+    return f"{BOT_REPLY_PREFIX} {cleaned}"
+
+
 def _get_history(chat_id: int) -> List[dict]:
     with HISTORY_LOCK:
         if chat_id not in CHAT_HISTORIES:
             CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
-        return list(CHAT_HISTORIES[chat_id])
+        # Chỉ giữ lại tin nhắn của user và tin nhắn của Thư bắt đầu bằng [From Thư]
+        valid_history = []
+        for item in CHAT_HISTORIES[chat_id]:
+            role = item.get("role")
+            content = item.get("content", "")
+            if role == "user" and content:
+                valid_history.append({"role": "user", "content": content})
+            elif role == "assistant" and content.startswith(BOT_REPLY_PREFIX):
+                valid_history.append({"role": "assistant", "content": content})
+        return valid_history
 
 
 def _append_history(chat_id: int, role: str, content: str):
+    if not content:
+        return
+    # Tuyệt đối không lưu tin nhắn bot nếu không bắt đầu bằng [From Thư]
+    if role == "assistant" and not content.startswith(BOT_REPLY_PREFIX):
+        return
+    if role not in ("user", "assistant"):
+        return
+
     with HISTORY_LOCK:
         if chat_id not in CHAT_HISTORIES:
             CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
@@ -139,7 +171,7 @@ def _call_gemini(history: List[dict], api_key: str) -> Tuple[Optional[str], bool
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.85,
+            "temperature": 0.9,
             "maxOutputTokens": 450,
         },
     }
@@ -177,7 +209,7 @@ def _call_groq(history: List[dict], api_key: str) -> Tuple[Optional[str], bool]:
     payload = {
         "model": "llama-3.3-70b-versatile",
         "messages": messages,
-        "temperature": 0.85,
+        "temperature": 0.9,
         "max_tokens": 450,
     }
 
@@ -214,7 +246,7 @@ def _call_openrouter(history: List[dict]) -> Optional[str]:
         payload = {
             "model": model_name,
             "messages": messages,
-            "temperature": 0.85,
+            "temperature": 0.9,
             "max_tokens": 450,
         }
         try:
@@ -258,7 +290,7 @@ def _call_cloudflare(history: List[dict]) -> Optional[str]:
     payload = {
         "model": CLOUDFLARE_VIETNAMESE_MODEL,
         "messages": messages,
-        "temperature": 0.85,
+        "temperature": 0.9,
         "max_tokens": 450,
     }
 
@@ -319,9 +351,19 @@ def _notify_admins_backup_switched(bot, chat_id: int):
 
 
 def _generate_ai_reply(
-    bot, chat_id: int, sender_name: str, user_text: str
+    bot, chat_id: int, sender_name: str, user_text: str, replied_thu_msg: Optional[str] = None
 ) -> Optional[str]:
     global USING_BACKUP_MODE
+
+    # Nếu người dùng reply một tin nhắn [From Thư] cũ chưa có trong RAM (ví dụ sau khi restart),
+    # bổ sung ngữ cảnh tin nhắn [From Thư] đó trước tin nhắn của người dùng
+    if replied_thu_msg and replied_thu_msg.startswith(BOT_REPLY_PREFIX):
+        current_hist = _get_history(chat_id)
+        if not any(
+            m["role"] == "assistant" and m["content"] == replied_thu_msg
+            for m in current_hist
+        ):
+            _append_history(chat_id, "assistant", replied_thu_msg)
 
     formatted_user_msg = f"[{sender_name}]: {user_text}"
     _append_history(chat_id, "user", formatted_user_msg)
@@ -330,27 +372,31 @@ def _generate_ai_reply(
     # 1. Luân phiên 2 API Key chính (Gemini & Groq)
     primary = _get_next_primary_provider()
     if primary == "gemini":
-        reply, gem_limited = _call_gemini(history, PRIMARY_GEMINI_KEY)
-        if reply:
+        raw_reply, gem_limited = _call_gemini(history, PRIMARY_GEMINI_KEY)
+        if raw_reply:
             USING_BACKUP_MODE = False
-            _append_history(chat_id, "assistant", reply)
-            return reply
-        reply, groq_limited = _call_groq(history, PRIMARY_GROQ_KEY)
-        if reply:
+            final_reply = _format_thu_reply(raw_reply)
+            _append_history(chat_id, "assistant", final_reply)
+            return final_reply
+        raw_reply, groq_limited = _call_groq(history, PRIMARY_GROQ_KEY)
+        if raw_reply:
             USING_BACKUP_MODE = False
-            _append_history(chat_id, "assistant", reply)
-            return reply
+            final_reply = _format_thu_reply(raw_reply)
+            _append_history(chat_id, "assistant", final_reply)
+            return final_reply
     else:
-        reply, groq_limited = _call_groq(history, PRIMARY_GROQ_KEY)
-        if reply:
+        raw_reply, groq_limited = _call_groq(history, PRIMARY_GROQ_KEY)
+        if raw_reply:
             USING_BACKUP_MODE = False
-            _append_history(chat_id, "assistant", reply)
-            return reply
-        reply, gem_limited = _call_gemini(history, PRIMARY_GEMINI_KEY)
-        if reply:
+            final_reply = _format_thu_reply(raw_reply)
+            _append_history(chat_id, "assistant", final_reply)
+            return final_reply
+        raw_reply, gem_limited = _call_gemini(history, PRIMARY_GEMINI_KEY)
+        if raw_reply:
             USING_BACKUP_MODE = False
-            _append_history(chat_id, "assistant", reply)
-            return reply
+            final_reply = _format_thu_reply(raw_reply)
+            _append_history(chat_id, "assistant", final_reply)
+            return final_reply
 
     # 2. Cả 2 API Key chính đều chạm limit / lỗi -> thông báo Admin & luân phiên OpenRouter / Cloudflare
     if gem_limited or groq_limited:
@@ -358,13 +404,14 @@ def _generate_ai_reply(
 
     backup_first = _get_next_backup_provider()
     if backup_first == "openrouter":
-        reply = _call_openrouter(history) or _call_cloudflare(history)
+        raw_reply = _call_openrouter(history) or _call_cloudflare(history)
     else:
-        reply = _call_cloudflare(history) or _call_openrouter(history)
+        raw_reply = _call_cloudflare(history) or _call_openrouter(history)
 
-    if reply:
-        _append_history(chat_id, "assistant", reply)
-        return reply
+    if raw_reply:
+        final_reply = _format_thu_reply(raw_reply)
+        _append_history(chat_id, "assistant", final_reply)
+        return final_reply
 
     return None
 
@@ -459,11 +506,12 @@ def _should_trigger_chatbot(context: CallbackContext, message) -> bool:
     if bot_uname and f"@{bot_uname}" in text.lower():
         return True
 
-    # 3. Reply tin nhắn của bot
+    # 3. Reply tin nhắn của Thư (tin nhắn của bot bắt đầu bằng [From Thư])
     reply_msg = message.reply_to_message
     if reply_msg and reply_msg.from_user:
         bot_id = BOT_ID or context.bot.id
-        if reply_msg.from_user.id == bot_id:
+        replied_text = (reply_msg.text or reply_msg.caption or "").strip()
+        if reply_msg.from_user.id == bot_id and replied_text.startswith(BOT_REPLY_PREFIX):
             return True
 
     return False
@@ -474,6 +522,7 @@ def chatbot(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
 
+    # Bỏ qua toàn bộ tin nhắn từ bot (không lưu vào lịch sử chatbot)
     if not message or not chat or not user or user.is_bot:
         return
 
@@ -486,7 +535,23 @@ def chatbot(update: Update, context: CallbackContext):
 
         context.bot.send_chat_action(chat.id, action="typing")
         sender_name = user.full_name or user.first_name or "Bạn"
-        reply = _generate_ai_reply(context.bot, chat.id, sender_name, message.text)
+
+        replied_thu_msg = None
+        reply_msg = message.reply_to_message
+        if reply_msg and reply_msg.from_user:
+            bot_id = BOT_ID or context.bot.id
+            if reply_msg.from_user.id == bot_id:
+                replied_text = (reply_msg.text or "").strip()
+                if replied_text.startswith(BOT_REPLY_PREFIX):
+                    replied_thu_msg = replied_text
+
+        reply = _generate_ai_reply(
+            context.bot,
+            chat.id,
+            sender_name,
+            message.text,
+            replied_thu_msg=replied_thu_msg,
+        )
 
         if reply:
             try:
@@ -505,12 +570,12 @@ def chatbot(update: Update, context: CallbackContext):
 
 
 __help__ = f"""
-*{BOT_NAME} (Thư) có khả năng trò chuyện AI hài hước, thân thiện và nhớ ngữ cảnh cuộc trò chuyện:*
+*{BOT_NAME} (Thư) có khả năng trò chuyện AI lầy lội, thân thiện và nhớ ngữ cảnh cuộc trò chuyện:*
 
  ❍ Khi nào Thư trả lời?
    • Nhắc đến tên *"Thư"* trong tin nhắn.
    • Gắn thẻ `@{BOT_USERNAME}` trong tin nhắn.
-   • Reply trực tiếp tin nhắn của bot.
+   • Reply trực tiếp tin nhắn `[From Thư]` của bot.
 
 *Chỉ dành cho Quản trị viên:*
  ❍ /chatbot*:* Mở bảng điều khiển Bật / Tắt tính năng trò chuyện AI trong nhóm.
