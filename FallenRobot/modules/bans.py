@@ -31,6 +31,15 @@ from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
 from FallenRobot.modules.log_channel import gloggable, loggable
 
 
+def delete_admin_cmd(chat, message):
+    """Tự động xóa tin nhắn lệnh của Admin trong nhóm chat sau khi thực thi."""
+    if chat.type != "private":
+        try:
+            message.delete()
+        except BadRequest:
+            pass
+
+
 @connection_status
 @bot_admin
 @can_restrict
@@ -50,6 +59,7 @@ def ban(update: Update, context: CallbackContext) -> str:
         message.reply_text(
             "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của người cần cấm."
         )
+        delete_admin_cmd(chat, message)
         return log_message
 
     target_user = None
@@ -64,10 +74,12 @@ def ban(update: Update, context: CallbackContext) -> str:
             target_user = bot.get_chat(user_id)
         except BadRequest:
             message.reply_text("Không tìm thấy người dùng này.")
+            delete_admin_cmd(chat, message)
             return log_message
 
     if user_id == bot.id:
         message.reply_text("Tôi không thể tự cấm chính mình!")
+        delete_admin_cmd(chat, message)
         return log_message
 
     if member and is_user_ban_protected(chat, user_id, member) and user.id not in DEV_USERS:
@@ -85,6 +97,7 @@ def ban(update: Update, context: CallbackContext) -> str:
             message.reply_text("Người dùng này có quyền miễn nhiễm lệnh cấm!")
         else:
             message.reply_text("Người dùng này là Quản trị viên nên không thể bị cấm.")
+        delete_admin_cmd(chat, message)
         return log_message
 
     cmd_text = message.text.split()[0].lower()
@@ -115,10 +128,7 @@ def ban(update: Update, context: CallbackContext) -> str:
                     message.reply_to_message.delete()
                 except BadRequest:
                     pass
-            try:
-                message.delete()
-            except BadRequest:
-                pass
+            delete_admin_cmd(chat, message)
             return log
 
         if delete_msg and can_delete(chat, context.bot.id):
@@ -127,10 +137,6 @@ def ban(update: Update, context: CallbackContext) -> str:
                     message.reply_to_message.delete()
                 except BadRequest:
                     pass
-            try:
-                message.delete()
-            except BadRequest:
-                pass
 
         reply = (
             f"<code>❕</code><b>ĐÃ CẤM THÀNH VIÊN</b>\n"
@@ -140,6 +146,7 @@ def ban(update: Update, context: CallbackContext) -> str:
         if reason:
             reply += f"\n<code> </code><b>• Lý do:</b> {html.escape(reason)}"
         bot.sendMessage(chat.id, reply, parse_mode=ParseMode.HTML)
+        delete_admin_cmd(chat, message)
         return log
 
     except BadRequest as excp:
@@ -147,6 +154,7 @@ def ban(update: Update, context: CallbackContext) -> str:
             if silent:
                 return log
             message.reply_text("Đã cấm thành viên khỏi nhóm!", quote=False)
+            delete_admin_cmd(chat, message)
             return log
         else:
             LOGGER.warning(update)
@@ -158,6 +166,7 @@ def ban(update: Update, context: CallbackContext) -> str:
                 excp.message,
             )
             message.reply_text("Đã xảy ra lỗi, không thể cấm người dùng này.")
+            delete_admin_cmd(chat, message)
 
     return log_message
 
@@ -195,6 +204,7 @@ def unban(update: Update, context: CallbackContext) -> str:
         message.reply_text(
             "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn."
         )
+        delete_admin_cmd(chat, message)
         return log_message
 
     target_user = None
@@ -208,22 +218,27 @@ def unban(update: Update, context: CallbackContext) -> str:
             target_user = bot.get_chat(user_id)
         except BadRequest:
             message.reply_text("Không tìm thấy người dùng này.")
+            delete_admin_cmd(chat, message)
             return log_message
 
     if user_id == bot.id:
         message.reply_text("Tôi không bị cấm nên không thể tự gỡ cấm!")
+        delete_admin_cmd(chat, message)
         return log_message
 
     if is_user_in_chat(chat, user_id):
         message.reply_text("Người dùng này hiện vẫn đang ở trong nhóm.")
+        delete_admin_cmd(chat, message)
         return log_message
 
     chat.unban_member(user_id)
     target_name = html.escape(target_user.first_name or str(user_id))
-    message.reply_text(
+    bot.sendMessage(
+        chat.id,
         f"Đã gỡ cấm cho {mention_html(user_id, target_name)}! Người này có thể tham gia lại nhóm.",
         parse_mode=ParseMode.HTML,
     )
+    delete_admin_cmd(chat, message)
 
     log = (
         f"<b>{html.escape(chat.title)}:</b>\n"
