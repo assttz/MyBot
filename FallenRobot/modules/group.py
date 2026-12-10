@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 import pytz
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from sqlalchemy import BigInteger, Column, Integer, String
+from sqlalchemy.exc import OperationalError, PendingRollbackError
 from telegram import (
     ChatPermissions,
     InlineKeyboardButton,
@@ -902,7 +903,7 @@ def reroll_giveaway(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 4. THEO DÕI ĐỔI TÊN / USERNAME & CỘNG XP MỖI TIN NHẮN
+# 4. THEO DÕI ĐỔI TÊN / USERNAME & CỘNG XP MỖI TIN NHẮN (CHỐNG NGẮT SSL DB)
 # ==============================================================================
 def track_member_activity(update: Update, context: CallbackContext):
     chat = update.effective_chat
@@ -918,34 +919,45 @@ def track_member_activity(update: Update, context: CallbackContext):
     # --- A. Theo dõi đổi tên & đổi username ---
     notices = []
     with RANK_DB_LOCK:
-        record = SESSION.query(GroupUserHistory).get(user.id)
-        if not record:
-            record = GroupUserHistory(user.id, current_name, current_username)
-            SESSION.add(record)
-            SESSION.commit()
-        else:
-            old_name = record.full_name or ""
-            old_username = record.username or ""
-
-            if old_name != current_name:
-                notices.append(
-                    f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
-                )
-                record.full_name = current_name
-
-            if old_username != current_username:
-                if current_username:
-                    notices.append(
-                        f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
-                    )
+        for attempt in range(2):
+            try:
+                record = SESSION.query(GroupUserHistory).get(user.id)
+                if not record:
+                    record = GroupUserHistory(user.id, current_name, current_username)
+                    SESSION.add(record)
+                    SESSION.commit()
                 else:
-                    notices.append(
-                        f"{html.escape(current_name)} đã gỡ Username"
-                    )
-                record.username = current_username
+                    old_name = record.full_name or ""
+                    old_username = record.username or ""
 
-            if notices:
-                SESSION.commit()
+                    if old_name != current_name:
+                        notices.append(
+                            f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
+                        )
+                        record.full_name = current_name
+
+                    if old_username != current_username:
+                        if current_username:
+                            notices.append(
+                                f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
+                            )
+                        else:
+                            notices.append(
+                                f"{html.escape(current_name)} đã gỡ Username"
+                            )
+                        record.username = current_username
+
+                    if notices:
+                        SESSION.commit()
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+                notices.clear()
+                if attempt == 1:
+                    return
+            finally:
+                SESSION.remove()
 
     if notices and chat.type in ("group", "supergroup"):
         try:
@@ -956,25 +968,35 @@ def track_member_activity(update: Update, context: CallbackContext):
     # --- B. Cộng XP tương tác trong nhóm ---
     if chat.type in ("group", "supergroup"):
         with RANK_DB_LOCK:
-            rank_row = (
-                SESSION.query(GroupUserRank)
-                .filter(
-                    GroupUserRank.chat_id == str(chat.id),
-                    GroupUserRank.user_id == user.id,
-                )
-                .first()
-            )
-            if not rank_row:
-                rank_row = GroupUserRank(str(chat.id), user.id, xp=XP_PER_MSG, messages=1)
-                SESSION.add(rank_row)
-            else:
-                rank_row.xp += XP_PER_MSG
-                rank_row.messages += 1
-            SESSION.commit()
+            for attempt in range(2):
+                try:
+                    rank_row = (
+                        SESSION.query(GroupUserRank)
+                        .filter(
+                            GroupUserRank.chat_id == str(chat.id),
+                            GroupUserRank.user_id == user.id,
+                        )
+                        .first()
+                    )
+                    if not rank_row:
+                        rank_row = GroupUserRank(str(chat.id), user.id, xp=XP_PER_MSG, messages=1)
+                        SESSION.add(rank_row)
+                    else:
+                        rank_row.xp += XP_PER_MSG
+                        rank_row.messages += 1
+                    SESSION.commit()
+                    break
+                except (OperationalError, PendingRollbackError):
+                    SESSION.rollback()
+                    SESSION.remove()
+                    if attempt == 1:
+                        return
+                finally:
+                    SESSION.remove()
 
 
 # ==============================================================================
-# 5. VẼ THẺ CẤP ĐỘ THEO MẪU ANIME XANH TÍM & LỆNH /rank (CHỈ BẢN THÂN)
+# 5. VẼ THẺ CẤP ĐỘ ANIME XANH TÍM SÁT MẪU GỐC & LỆNH /rank (CHỈ BẢN THÂN)
 # ==============================================================================
 def _load_font(size: int, bold: bool = False, italic: bool = False):
     if bold and italic:
@@ -1005,23 +1027,93 @@ def _load_font(size: int, bold: bool = False, italic: bool = False):
     return ImageFont.load_default()
 
 
-def _draw_sakura_flower(draw: ImageDraw.ImageDraw, cx: int, cy: int, radius: int, color_main, color_center):
+def _draw_detailed_sakura(
+    base_img: Image.Image,
+    cx: int,
+    cy: int,
+    radius: int,
+    petal_outer: tuple,
+    petal_inner: tuple,
+    center_color: tuple,
+    angle_offset: float = -90.0,
+):
+    """Vẽ bông hoa anh đào 5 cánh có rãnh cánh chữ V, nhụy và hào quang mềm mại."""
+    size = radius * 3
+    flower_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    f_draw = ImageDraw.Draw(flower_layer)
+    mid = size // 2
+
     for i in range(5):
-        angle = math.radians(i * 72 - 90)
-        px = cx + int(math.cos(angle) * (radius * 0.55))
-        py = cy + int(math.sin(angle) * (radius * 0.55))
-        pr = int(radius * 0.45)
-        draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=color_main)
-    cr = max(3, int(radius * 0.25))
-    draw.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=color_center)
+        ang = math.radians(i * 72.0 + angle_offset)
+        perp = ang + math.pi / 2.0
+
+        r_tip = radius * 1.02
+        r_notch = radius * 0.78
+        r_side = radius * 0.62
+        spread = radius * 0.44
+
+        p_base = (mid + math.cos(ang) * (radius * 0.12), mid + math.sin(ang) * (radius * 0.12))
+        p_left_mid = (
+            mid + math.cos(ang) * r_side - math.cos(perp) * spread,
+            mid + math.sin(ang) * r_side - math.sin(perp) * spread,
+        )
+        p_left_tip = (
+            mid + math.cos(ang) * r_tip - math.cos(perp) * (spread * 0.55),
+            mid + math.sin(ang) * r_tip - math.sin(perp) * (spread * 0.55),
+        )
+        p_notch = (mid + math.cos(ang) * r_notch, mid + math.sin(ang) * r_notch)
+        p_right_tip = (
+            mid + math.cos(ang) * r_tip + math.cos(perp) * (spread * 0.55),
+            mid + math.sin(ang) * r_tip + math.sin(perp) * (spread * 0.55),
+        )
+        p_right_mid = (
+            mid + math.cos(ang) * r_side + math.cos(perp) * spread,
+            mid + math.sin(ang) * r_side + math.sin(perp) * spread,
+        )
+
+        f_draw.polygon(
+            [p_base, p_left_mid, p_left_tip, p_notch, p_right_tip, p_right_mid],
+            fill=petal_outer,
+        )
+        in_scale = 0.68
+        in_pts = [
+            (mid + (px - mid) * in_scale, mid + (py - mid) * in_scale)
+            for (px, py) in [p_base, p_left_mid, p_left_tip, p_notch, p_right_tip, p_right_mid]
+        ]
+        f_draw.polygon(in_pts, fill=petal_inner)
+
+        stamen_end = (
+            mid + math.cos(ang) * (radius * 0.42),
+            mid + math.sin(ang) * (radius * 0.42),
+        )
+        f_draw.line([p_base, stamen_end], fill=center_color, width=max(1, radius // 14))
+
+    cr = max(3, int(radius * 0.22))
+    f_draw.ellipse([mid - cr, mid - cr, mid + cr, mid + cr], fill=center_color)
+
+    glow = flower_layer.filter(ImageFilter.GaussianBlur(radius=3))
+    base_img.alpha_composite(glow, (cx - mid, cy - mid))
+    base_img.alpha_composite(flower_layer, (cx - mid, cy - mid))
 
 
-def _draw_glow_text(base_img: Image.Image, pos: tuple, text: str, font, fill_color, glow_color):
+def _draw_glow_text(
+    base_img: Image.Image,
+    pos: tuple,
+    text: str,
+    font,
+    fill_color: tuple,
+    glow_color: tuple,
+    blur_radius: int = 7,
+):
     glow_layer = Image.new("RGBA", base_img.size, (0, 0, 0, 0))
     g_draw = ImageDraw.Draw(glow_layer)
+    x, y = pos
+    for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+        g_draw.text((x + dx, y + dy), text, font=font, fill=(15, 23, 52, 180))
     g_draw.text(pos, text, font=font, fill=glow_color)
-    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=6))
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=blur_radius))
     base_img.alpha_composite(glow_layer)
+
     draw = ImageDraw.Draw(base_img)
     draw.text(pos, text, font=font, fill=fill_color)
 
@@ -1037,63 +1129,39 @@ def generate_anime_rank_card(
 ) -> BytesIO:
     W, H = 1200, 410
     custom_bg_path = os.path.join("FallenRobot", "resources", "rank_bg.png")
+    has_custom_bg = os.path.exists(custom_bg_path)
 
-    if os.path.exists(custom_bg_path):
-        card = Image.open(custom_bg_path).convert("RGBA").resize((W, H))
+    if has_custom_bg:
+        card = Image.open(custom_bg_path).convert("RGBA").resize((W, H), Image.LANCZOS)
     else:
-        # Tạo nền gradient xanh tím huyền ảo giống mẫu
-        card = Image.new("RGBA", (W, H), (18, 25, 56, 255))
+        card = Image.new("RGBA", (W, H), (14, 20, 48, 255))
         bg_draw = ImageDraw.Draw(card)
         for y in range(H):
             t = y / H
-            r = int(20 + 25 * t)
-            g = int(28 + 38 * t)
-            b = int(68 + 65 * t)
+            r = int(14 + 26 * (t ** 1.2))
+            g = int(20 + 36 * (t ** 1.1))
+            b = int(54 + 68 * t)
             bg_draw.line([(0, y), (W, y)], fill=(r, g, b, 255))
-
-        # Các quầng sáng xanh lam & tím hoa anh đào mềm mại
-        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        gl_draw = ImageDraw.Draw(glow)
-        gl_draw.ellipse([-60, -40, 420, 420], fill=(96, 165, 250, 95))
-        gl_draw.ellipse([480, 40, 960, 390], fill=(139, 92, 246, 80))
-        gl_draw.ellipse([860, -30, 1260, 380], fill=(59, 130, 246, 105))
-        gl_draw.ellipse([220, 280, 1180, 470], fill=(147, 197, 253, 75))
-        glow = glow.filter(ImageFilter.GaussianBlur(radius=45))
-        card.alpha_composite(glow)
-
-        # Dải lụa sóng ánh sáng phía dưới
-        ribbon = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        rb_draw = ImageDraw.Draw(ribbon)
-        rb_draw.arc([-100, 290, 1300, 520], start=185, end=355, fill=(191, 219, 254, 150), width=14)
-        rb_draw.arc([-50, 315, 1250, 540], start=185, end=355, fill=(147, 197, 253, 110), width=8)
-        ribbon = ribbon.filter(ImageFilter.GaussianBlur(radius=4))
-        card.alpha_composite(ribbon)
 
     draw = ImageDraw.Draw(card)
 
-    # --- 1. Khung Avatar tròn bên trái + vòng hào quang phát sáng ---
-    av_size = 206
-    av_x, av_y = 64, 92
-    cx, cy = av_x + av_size // 2, av_y + av_size // 2
+    # --- 1. Ghép Avatar tròn vào đúng tâm khung hoa bên trái ---
+    av_size = 204
+    av_x, av_y = 66, 94
 
-    ring_glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    rg_draw = ImageDraw.Draw(ring_glow)
-    rg_draw.ellipse([cx - 122, cy - 122, cx + 122, cy + 122], outline=(147, 197, 253, 210), width=12)
-    rg_draw.ellipse([cx - 114, cy - 114, cx + 114, cy + 114], outline=(196, 181, 253, 230), width=6)
-    ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(radius=7))
-    card.alpha_composite(ring_glow)
-
-    draw.ellipse([cx - 112, cy - 112, cx + 112, cy + 112], outline=(224, 242, 254, 255), width=5)
+    if not has_custom_bg:
+        cx, cy = av_x + av_size // 2, av_y + av_size // 2
+        draw.ellipse([cx - 112, cy - 112, cx + 112, cy + 112], outline=(240, 249, 255, 255), width=5)
 
     avatar_img = None
     if avatar_bytes:
         try:
-            avatar_img = Image.open(BytesIO(avatar_bytes)).convert("RGBA").resize((av_size, av_size))
+            avatar_img = Image.open(BytesIO(avatar_bytes)).convert("RGBA").resize((av_size, av_size), Image.LANCZOS)
         except Exception:
             avatar_img = None
 
     if not avatar_img:
-        avatar_img = Image.new("RGBA", (av_size, av_size), (79, 70, 229, 255))
+        avatar_img = Image.new("RGBA", (av_size, av_size), (67, 56, 202, 255))
         av_draw = ImageDraw.Draw(avatar_img)
         initial = name[0].upper() if name else "U"
         f_init = _load_font(88, bold=True)
@@ -1105,49 +1173,17 @@ def generate_anime_rank_card(
     ImageDraw.Draw(mask).ellipse([0, 0, av_size, av_size], fill=255)
     card.paste(avatar_img, (av_x, av_y), mask)
 
-    # Hoa anh đào trang trí quanh khung avatar
-    _draw_sakura_flower(draw, cx - 72, cy - 92, 26, (219, 234, 254, 245), (147, 197, 253, 255))
-    _draw_sakura_flower(draw, cx + 68, cy - 95, 22, (233, 213, 255, 245), (192, 132, 252, 255))
-    _draw_sakura_flower(draw, cx + 98, cy - 48, 18, (245, 208, 254, 240), (217, 70, 239, 255))
-    _draw_sakura_flower(draw, cx + 18, cy + 108, 18, (219, 234, 254, 245), (96, 165, 250, 255))
-
-    # Nơ xanh & dây xích pha lê góc dưới trái avatar
-    bow_x, bow_y = cx - 64, cy + 88
-    draw.polygon([(bow_x, bow_y), (bow_x - 36, bow_y - 20), (bow_x - 28, bow_y + 18)], fill=(59, 130, 246, 255), outline=(191, 219, 254, 255))
-    draw.polygon([(bow_x, bow_y), (bow_x + 36, bow_y - 20), (bow_x + 28, bow_y + 18)], fill=(59, 130, 246, 255), outline=(191, 219, 254, 255))
-    draw.polygon([(bow_x - 6, bow_y + 6), (bow_x - 28, bow_y + 62), (bow_x - 12, bow_y + 66)], fill=(37, 99, 235, 255))
-    draw.polygon([(bow_x + 6, bow_y + 6), (bow_x + 28, bow_y + 62), (bow_x + 12, bow_y + 66)], fill=(37, 99, 235, 255))
-    draw.ellipse([bow_x - 10, bow_y - 10, bow_x + 10, bow_y + 10], fill=(147, 197, 253, 255))
-
-    # Dây xích pha lê treo dưới khung
-    for step in range(8):
-        t = step / 7
-        px = int((bow_x + 12) + t * 115)
-        py = int((bow_y + 14) + math.sin(t * math.pi) * 28 + t * 16)
-        draw.ellipse([px - 3, py - 3, px + 3, py + 3], fill=(224, 242, 254, 245))
-    gem_x, gem_y = bow_x + 128, bow_y + 34
-    draw.polygon(
-        [(gem_x, gem_y - 18), (gem_x + 11, gem_y), (gem_x, gem_y + 18), (gem_x - 11, gem_y)],
-        fill=(191, 219, 254, 255),
-        outline=(255, 255, 255, 255),
-    )
-
     # Chấm xanh trạng thái online góc dưới phải avatar
     dot_r = 16
     dot_cx, dot_cy = av_x + av_size - 16, av_y + av_size - 18
     draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(34, 197, 94, 255))
 
-    # --- 2. Khu vực thông tin bên phải ---
-    bar_x1, bar_y1 = 300, 266
-    bar_x2, bar_y2 = 1095, 314
-
+    # --- 2. Ghép Tên thành viên + bông hoa anh đào kế bên ---
     font_name = _load_font(54, bold=True, italic=True)
-    font_lbl = _load_font(30, bold=True)
-    font_num = _load_font(56, bold=True)
+    font_num = _load_font(58, bold=True)
     font_xp = _load_font(31, bold=True)
 
-    # Tên thành viên + bông hoa anh đào kế bên
-    display_name = name if len(name) <= 16 else name[:15] + "..."
+    display_name = name if len(name) <= 15 else name[:14] + "..."
     name_x, name_y = 315, 178
     _draw_glow_text(
         card,
@@ -1155,117 +1191,112 @@ def generate_anime_rank_card(
         display_name,
         font_name,
         fill_color=(248, 250, 252, 255),
-        glow_color=(147, 197, 253, 180),
+        glow_color=(147, 197, 253, 200),
     )
     name_w = draw.textlength(display_name, font=font_name)
-    _draw_sakura_flower(
-        draw,
-        int(name_x + name_w + 26),
+    _draw_detailed_sakura(
+        card,
+        int(name_x + name_w + 28),
         name_y + 30,
-        20,
-        (219, 234, 254, 245),
-        (147, 197, 253, 255),
+        22,
+        (191, 219, 254, 245),
+        (240, 249, 255, 255),
+        (96, 165, 250, 255),
+        -90,
     )
 
-    # Chỉ số LVL X  RANK Y
-    right_align_x = 1005
-    rank_val_str = f"{rank_pos}"
-    rank_lbl_str = "RANK "
-    lvl_val_str = f"{level}   "
-    lvl_lbl_str = "LVL "
+    # --- 3. Điền số Level & Rank vào đúng khoảng trống sau chữ LVL và RANK ---
+    if has_custom_bg:
+        _draw_glow_text(
+            card,
+            (792, 120),
+            str(level),
+            font_num,
+            fill_color=(191, 219, 254, 255),
+            glow_color=(59, 130, 246, 225),
+        )
+        _draw_glow_text(
+            card,
+            (974, 120),
+            str(rank_pos),
+            font_num,
+            fill_color=(233, 213, 255, 255),
+            glow_color=(168, 85, 247, 225),
+        )
 
-    w_rval = draw.textlength(rank_val_str, font=font_num)
-    w_rlbl = draw.textlength(rank_lbl_str, font=font_lbl)
-    w_lval = draw.textlength(lvl_val_str, font=font_num)
-    w_llbl = draw.textlength(lvl_lbl_str, font=font_lbl)
+        # Điền số "xp / next_xp" ngay bên trái chữ "XP" có sẵn trên ảnh
+        xp_num_text = f"{xp} / {next_xp}"
+        w_xp_num = draw.textlength(xp_num_text, font=font_xp)
+        _draw_glow_text(
+            card,
+            (976 - w_xp_num, 206),
+            xp_num_text,
+            font_xp,
+            fill_color=(248, 250, 252, 255),
+            glow_color=(147, 197, 253, 185),
+        )
+    else:
+        font_lbl = _load_font(30, bold=True)
+        right_align_x = 1005
+        rank_val_str = f"{rank_pos}"
+        rank_lbl_str = "RANK "
+        lvl_val_str = f"{level}   "
+        lvl_lbl_str = "LVL "
 
-    cur_x = right_align_x - (w_llbl + w_lval + w_rlbl + w_rval)
-    top_y = 122
+        w_rval = draw.textlength(rank_val_str, font=font_num)
+        w_rlbl = draw.textlength(rank_lbl_str, font=font_lbl)
+        w_lval = draw.textlength(lvl_val_str, font=font_num)
+        w_llbl = draw.textlength(lvl_lbl_str, font=font_lbl)
 
-    draw.text((cur_x, top_y + 20), lvl_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
-    cur_x += w_llbl
-    _draw_glow_text(
-        card,
-        (cur_x, top_y),
-        lvl_val_str,
-        font_num,
-        fill_color=(191, 219, 254, 255),
-        glow_color=(96, 165, 250, 210),
-    )
-    cur_x += w_lval
-    draw.text((cur_x, top_y + 20), rank_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
-    cur_x += w_rlbl
-    _draw_glow_text(
-        card,
-        (cur_x, top_y),
-        rank_val_str,
-        font_num,
-        fill_color=(233, 213, 255, 255),
-        glow_color=(168, 85, 247, 210),
-    )
+        cur_x = right_align_x - (w_llbl + w_lval + w_rlbl + w_rval)
+        top_y = 122
 
-    # Dòng XP: "137925 / 146250 XP"
-    xp_text = f"{xp} / {next_xp} XP"
-    w_xp = draw.textlength(xp_text, font=font_xp)
-    _draw_glow_text(
-        card,
-        (right_align_x - w_xp, 206),
-        xp_text,
-        font_xp,
-        fill_color=(248, 250, 252, 255),
-        glow_color=(147, 197, 253, 170),
-    )
+        draw.text((cur_x, top_y + 20), lvl_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
+        cur_x += w_llbl
+        _draw_glow_text(card, (cur_x, top_y), lvl_val_str, font_num, (191, 219, 254, 255), (59, 130, 246, 225))
+        cur_x += w_lval
+        draw.text((cur_x, top_y + 20), rank_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
+        cur_x += w_rlbl
+        _draw_glow_text(card, (cur_x, top_y), rank_val_str, font_num, (233, 213, 255, 255), (168, 85, 247, 225))
 
-    # --- 3. Thanh tiến trình XP phát sáng gradient tím -> xanh dương ---
-    bar_glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    bg_bar_draw = ImageDraw.Draw(bar_glow)
-    bg_bar_draw.rounded_rectangle(
-        [bar_x1 - 4, bar_y1 - 4, bar_x2 + 4, bar_y2 + 4],
-        radius=26,
-        outline=(147, 197, 253, 220),
-        width=6,
-    )
-    bar_glow = bar_glow.filter(ImageFilter.GaussianBlur(radius=6))
-    card.alpha_composite(bar_glow)
+        xp_text = f"{xp} / {next_xp} XP"
+        w_xp = draw.textlength(xp_text, font=font_xp)
+        _draw_glow_text(card, (right_align_x - w_xp, 206), xp_text, font_xp, (248, 250, 252, 255), (147, 197, 253, 185))
 
-    draw.rounded_rectangle(
-        [bar_x1, bar_y1, bar_x2, bar_y2],
-        radius=24,
-        fill=(24, 32, 68, 190),
-        outline=(191, 219, 254, 245),
-        width=3,
-    )
+    # --- 4. Đổ màu gradient thanh tiến trình vào lòng thanh ---
+    bar_x1, bar_y1 = 301, 267
+    bar_x2, bar_y2 = 1094, 313
 
-    progress = min(1.0, max(0.06, (xp - prev_xp) / max(1, next_xp - prev_xp)))
-    inner_x1, inner_y1 = bar_x1 + 6, bar_y1 + 6
-    inner_x2 = inner_x1 + int((bar_x2 - bar_x1 - 12) * progress)
-    inner_y2 = bar_y2 - 6
+    if not has_custom_bg:
+        draw.rounded_rectangle(
+            [bar_x1, bar_y1, bar_x2, bar_y2],
+            radius=24,
+            fill=(22, 30, 66, 185),
+            outline=(219, 234, 254, 250),
+            width=3,
+        )
 
-    if inner_x2 > inner_x1 + 20:
+    progress = min(1.0, max(0.05, (xp - prev_xp) / max(1, next_xp - prev_xp)))
+    inner_x1, inner_y1 = bar_x1 + 5, bar_y1 + 5
+    max_bar_right = bar_x2 - 42
+    inner_x2 = inner_x1 + int((max_bar_right - inner_x1) * progress)
+    inner_y2 = bar_y2 - 5
+
+    if inner_x2 > inner_x1 + 14:
         grad_w = inner_x2 - inner_x1
         grad_h = inner_y2 - inner_y1
         grad_img = Image.new("RGBA", (grad_w, grad_h), (0, 0, 0, 0))
         g_draw = ImageDraw.Draw(grad_img)
         for gx in range(grad_w):
             t = gx / max(1, grad_w)
-            r = int(196 * (1 - t) + 147 * t)
-            g = int(181 * (1 - t) + 215 * t)
-            b = int(253 * (1 - t) + 255 * t)
+            r = int(204 * (1 - t) + 152 * t)
+            g = int(184 * (1 - t) + 218 * t)
+            b = int(255 * (1 - t) + 255 * t)
             g_draw.line([(gx, 0), (gx, grad_h)], fill=(r, g, b, 245))
 
         g_mask = Image.new("L", (grad_w, grad_h), 0)
         ImageDraw.Draw(g_mask).rounded_rectangle([0, 0, grad_w, grad_h], radius=18, fill=255)
         card.paste(grad_img, (inner_x1, inner_y1), g_mask)
-
-    # Hoa anh đào ở đầu bên phải thanh tiến trình
-    _draw_sakura_flower(
-        draw,
-        bar_x2 - 22,
-        (bar_y1 + bar_y2) // 2,
-        22,
-        (233, 213, 255, 245),
-        (168, 85, 247, 255),
-    )
 
     bio = BytesIO()
     bio.name = "rank_card.png"
@@ -1293,28 +1324,44 @@ def rank_command(update: Update, context: CallbackContext):
 
     # Lệnh /rank chỉ áp dụng cho chính bản thân người gọi lệnh
     target_id = user.id
+    xp = 0
+    msg_count = 0
+    rank_pos = 1
 
     with RANK_DB_LOCK:
-        row = (
-            SESSION.query(GroupUserRank)
-            .filter(
-                GroupUserRank.chat_id == str(chat.id),
-                GroupUserRank.user_id == target_id,
-            )
-            .first()
-        )
-        xp = row.xp if row else 0
-        msg_count = row.messages if row else 0
+        for attempt in range(2):
+            try:
+                row = (
+                    SESSION.query(GroupUserRank)
+                    .filter(
+                        GroupUserRank.chat_id == str(chat.id),
+                        GroupUserRank.user_id == target_id,
+                    )
+                    .first()
+                )
+                xp = row.xp if row else 0
+                msg_count = row.messages if row else 0
 
-        higher_count = (
-            SESSION.query(GroupUserRank)
-            .filter(
-                GroupUserRank.chat_id == str(chat.id),
-                GroupUserRank.xp > xp,
-            )
-            .count()
-        )
-        rank_pos = higher_count + 1
+                higher_count = (
+                    SESSION.query(GroupUserRank)
+                    .filter(
+                        GroupUserRank.chat_id == str(chat.id),
+                        GroupUserRank.xp > xp,
+                    )
+                    .count()
+                )
+                rank_pos = higher_count + 1
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+                if attempt == 1:
+                    message.reply_text(
+                        "Kết nối cơ sở dữ liệu tạm gián đoạn, vui lòng thử lại sau vài giây!"
+                    )
+                    return
+            finally:
+                SESSION.remove()
 
     level, prev_xp, next_xp, rem_msgs = get_level_info(xp)
     realm_title = get_cultivation_realm(level)
