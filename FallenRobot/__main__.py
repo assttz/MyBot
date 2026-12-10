@@ -744,23 +744,39 @@ def track_admin_commands(update: Update, context: CallbackContext):
     ADMIN_LAST_CMD[key] = (msg.message_id, now)
 
 
-# Tự động xóa tin nhắn trước đó của chính bot trên MỌI phương thức gửi (trừ tin nhắn có skip_cleanup=True)
+# ==============================================================================
+# TỰ ĐỘNG XÓA TIN NHẮN HỆ THỐNG TRƯỚC ĐÓ CỦA BOT
+# (BẢO VỆ TUYỆT ĐỐI CÁC TIN NHẮN CỦA CHATBOT BẮT ĐẦU BẰNG "[From Thư]")
+# ==============================================================================
 LAST_BOT_MSG = {}
+PROTECTED_CHATBOT_PREFIX = "[From Thư]"
+PROTECTED_CHATBOT_MSG_IDS = set()
 
 _orig_bot_send_message = Bot.send_message
 _orig_bot_send_photo = Bot.send_photo
 _orig_bot_send_video = Bot.send_video
 _orig_bot_send_animation = Bot.send_animation
 _orig_bot_send_document = Bot.send_document
+_orig_bot_delete_message = Bot.delete_message
+
+
+def _is_protected_chatbot_text(text_val) -> bool:
+    return isinstance(text_val, str) and text_val.lstrip().startswith(PROTECTED_CHATBOT_PREFIX)
 
 
 def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
     try:
         if isinstance(chat_id, int) and chat_id < 0 and sent_msg:
             prev_msg_id = LAST_BOT_MSG.get(chat_id)
-            if prev_msg_id and prev_msg_id != sent_msg.message_id:
+            if (
+                prev_msg_id
+                and prev_msg_id != sent_msg.message_id
+                and (chat_id, prev_msg_id) not in PROTECTED_CHATBOT_MSG_IDS
+            ):
                 try:
-                    bot_instance.delete_message(chat_id=chat_id, message_id=prev_msg_id)
+                    _orig_bot_delete_message(
+                        bot_instance, chat_id=chat_id, message_id=prev_msg_id
+                    )
                 except Exception:
                     pass
             LAST_BOT_MSG[chat_id] = sent_msg.message_id
@@ -770,11 +786,32 @@ def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
 
 def _wrapped_bot_send_message(self, *args, **kwargs):
     skip_cleanup = kwargs.pop("skip_cleanup", False)
+    text_val = kwargs.get("text") if "text" in kwargs else (args[1] if len(args) > 1 else None)
+    is_chatbot_msg = _is_protected_chatbot_text(text_val)
+
     sent = _orig_bot_send_message(self, *args, **kwargs)
+
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    if is_chatbot_msg and sent and isinstance(chat_id, int):
+        PROTECTED_CHATBOT_MSG_IDS.add((chat_id, sent.message_id))
+        if len(PROTECTED_CHATBOT_MSG_IDS) > 5000:
+            PROTECTED_CHATBOT_MSG_IDS.pop()
+        return sent
+
     if not skip_cleanup:
-        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
         _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
+
+
+def _wrapped_bot_delete_message(self, *args, **kwargs):
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    message_id = (
+        kwargs.get("message_id") if "message_id" in kwargs else (args[1] if len(args) > 1 else None)
+    )
+    if isinstance(chat_id, int) and isinstance(message_id, int):
+        if (chat_id, message_id) in PROTECTED_CHATBOT_MSG_IDS:
+            return True
+    return _orig_bot_delete_message(self, *args, **kwargs)
 
 
 def _wrapped_bot_send_photo(self, *args, **kwargs):
@@ -818,6 +855,7 @@ Bot.send_photo = _wrapped_bot_send_photo
 Bot.send_video = _wrapped_bot_send_video
 Bot.send_animation = _wrapped_bot_send_animation
 Bot.send_document = _wrapped_bot_send_document
+Bot.delete_message = _wrapped_bot_delete_message
 
 
 def main():
