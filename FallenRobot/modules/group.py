@@ -1,651 +1,837 @@
-import re
+import datetime
+import html
 import random
-from datetime import datetime, timedelta, timezone
+import re
+import time
+from typing import Dict, List, Optional
+
+import pytz
 from telegram import (
-    Update,
+    ChatPermissions,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    ChatPermissions,
+    ParseMode,
+    Update,
 )
-from telegram.constants import ChatMemberStatus, ChatType, ParseMode
-from telegram.error import TelegramError
-from telegram.ext import (
-    ContextTypes,
-    CommandHandler,
-    CallbackQueryHandler,
+from telegram.error import BadRequest
+from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler, Filters
+from telegram.utils.helpers import mention_html
+
+from FallenRobot import LOGGER, dispatcher
+from FallenRobot.modules.helper_funcs.chat_status import (
+    bot_admin,
+    can_restrict,
+    is_user_admin,
+    user_admin,
 )
+from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
+from FallenRobot.modules.warns import warn
 
-# Múi giờ Việt Nam (UTC+7)
-VN_TZ = timezone(timedelta(hours=7))
+VN_TZ = pytz.timezone("Asia/Ho_Chi_Minh")
 
-# Lưu trữ tạm trong bộ nhớ (RAM)
-ACTIVE_GIVEAWAYS = {}   # {ga_id: dict}
-LAST_GIVEAWAYS = {}     # {chat_id: dict} -> dùng cho /reroll
-USER_WARNS = {}         # {(chat_id, user_id): int}
-
-
-# ==========================================
-# HÀM HỖ TRỢ (HELPERS)
-# ==========================================
-
-async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int = None) -> bool:
-    """Kiểm tra người gửi lệnh có phải Admin/Creator không."""
-    user = update.effective_user
-    target_chat = chat_id or update.effective_chat.id
-    if not user:
-        return False
-    try:
-        member = await context.bot.get_chat_member(target_chat, user.id)
-        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
-    except TelegramError:
-        return False
+# Lưu trữ danh sách Giveaway đang hoạt động và đã kết thúc để hỗ trợ /reroll
+ACTIVE_GIVEAWAYS: Dict[str, dict] = {}
+FINISHED_GIVEAWAYS: Dict[int, dict] = {}
 
 
-async def delete_cmd_msg(update: Update):
-    """Tự động xóa tin nhắn lệnh của admin sau khi thực hiện."""
-    if update.effective_message:
-        try:
-            await update.effective_message.delete()
-        except TelegramError:
-            pass
-
-
-def format_username(user) -> str:
-    """Trả về @username nếu có, ngược lại trả về tên hiển thị."""
-    if user.username:
-        return f"@{user.username}"
-    return user.full_name
-
-
-def parse_giveaway_time(args: list):
+def parse_giveaway_endtime(time_str: str) -> Optional[datetime.datetime]:
     """
-    Phân tích thời gian giveaway từ args:
-    - Dạng tương đối: 30s, 15m, 2h, 1d
-    - Dạng giờ trong ngày: 20:00
-    - Dạng giờ + ngày/tháng: 20:00 09/11
-    Trả về: (end_datetime_vn, số_token_đã_dùng) hoặc (None, 0)
+    Hỗ trợ:
+    1. Khoảng thời gian: 30s, 10m, 2h, 1d, 1w, 1mo/1th/1M, 1y
+    2. Mốc giờ trong ngày: HH:MM (ví dụ: 20:00)
+    3. Mốc giờ + ngày: HH:MM DD/MM hoặc HH:MM DD/MM/YYYY (ví dụ: 20:00 09/11)
     """
-    now = datetime.now(VN_TZ)
-    if not args:
-        return None, 0
+    now = datetime.datetime.now(VN_TZ)
+    raw = time_str.strip()
 
-    first = args[0].lower()
+    # Kiểm tra dạng khoảng thời gian (giống /mute)
+    if raw.endswith("M") and raw[:-1].isdigit():
+        num = int(raw[:-1])
+        unit = "mo"
+    else:
+        match_dur = re.fullmatch(r"(\d+)(s|m|h|d|w|mo|th|y)", raw.lower())
+        if match_dur:
+            num = int(match_dur.group(1))
+            unit = match_dur.group(2)
+        else:
+            num = 0
+            unit = None
 
-    # 1. Dạng 10s, 30m, 2h, 1d
-    m_rel = re.fullmatch(r"(\d+)([smhd])", first)
-    if m_rel:
-        val, unit = int(m_rel.group(1)), m_rel.group(2)
-        delta_map = {
-            "s": timedelta(seconds=val),
-            "m": timedelta(minutes=val),
-            "h": timedelta(hours=val),
-            "d": timedelta(days=val),
+    if unit and num > 0:
+        multipliers = {
+            "s": 1,
+            "m": 60,
+            "h": 3600,
+            "d": 86400,
+            "w": 604800,
+            "mo": 2592000,
+            "th": 2592000,
+            "y": 31536000,
         }
-        return now + delta_map[unit], 1
+        return now + datetime.timedelta(seconds=num * multipliers[unit])
 
-    # 2. Dạng HH:MM (và tùy chọn DD/MM ở token tiếp theo)
-    m_time = re.fullmatch(r"(\d{1,2}):(\d{2})", first)
-    if m_time:
-        hour, minute = int(m_time.group(1)), int(m_time.group(2))
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            return None, 0
+    # Kiểm tra dạng HH:MM DD/MM(/YYYY)
+    match_date = re.fullmatch(
+        r"(\d{1,2}):(\d{2})\s+(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", raw
+    )
+    if match_date:
+        hour = int(match_date.group(1))
+        minute = int(match_date.group(2))
+        day = int(match_date.group(3))
+        month = int(match_date.group(4))
+        year_str = match_date.group(5)
+        if year_str:
+            year = int(year_str) if len(year_str) == 4 else 2000 + int(year_str)
+        else:
+            year = now.year
+        try:
+            target = VN_TZ.localize(datetime.datetime(year, month, day, hour, minute, 0))
+            if not year_str and target <= now:
+                target = VN_TZ.localize(
+                    datetime.datetime(year + 1, month, day, hour, minute, 0)
+                )
+            return target
+        except ValueError:
+            return None
 
-        # Kiểm tra có kèm DD/MM không
-        if len(args) >= 2:
-            m_date = re.fullmatch(r"(\d{1,2})/(\d{1,2})", args[1])
-            if m_date:
-                day, month = int(m_date.group(1)), int(m_date.group(2))
-                try:
-                    target = datetime(now.year, month, day, hour, minute, tzinfo=VN_TZ)
-                    if target <= now:
-                        target = datetime(now.year + 1, month, day, hour, minute, tzinfo=VN_TZ)
-                    return target, 2
-                except ValueError:
-                    return None, 0
+    # Kiểm tra dạng HH:MM
+    match_time = re.fullmatch(r"(\d{1,2}):(\d{2})", raw)
+    if match_time:
+        hour = int(match_time.group(1))
+        minute = int(match_time.group(2))
+        try:
+            target = VN_TZ.localize(
+                datetime.datetime(now.year, now.month, now.day, hour, minute, 0)
+            )
+            if target <= now:
+                target += datetime.timedelta(days=1)
+            return target
+        except ValueError:
+            return None
 
-        # Chỉ có HH:MM -> cùng ngày (nếu đã qua giờ thì tính sang ngày mai)
-        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if target <= now:
-            target += timedelta(days=1)
-        return target, 1
-
-    return None, 0
+    return None
 
 
-# ==========================================
-# 1. LỆNH /report & XỬ LÝ NÚT BẤM ADMIN
-# ==========================================
+def format_vn_time(dt: datetime.datetime) -> str:
+    return dt.astimezone(VN_TZ).strftime("%H:%M %d/%m/%Y")
 
-async def report_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+# ==============================================================================
+# 1. LỆNH /report (REPLY TIN NHẮN)
+# ==============================================================================
+def report_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
-    msg = update.effective_message
+    message = update.effective_message
+    reporter = update.effective_user
 
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        await msg.reply_text("Lệnh /report chỉ dùng trong nhóm.")
+    if chat.type == "private":
+        message.reply_text("Lệnh /report chỉ sử dụng được trong nhóm chat.")
         return
 
-    if not msg.reply_to_message:
-        await msg.reply_text("Vui lòng reply tin nhắn cần báo cáo khi dùng lệnh /report.")
+    reply_msg = message.reply_to_message
+    if not reply_msg or not reply_msg.from_user:
+        message.reply_text("Vui lòng reply tin nhắn bạn muốn báo cáo cho Quản trị viên.")
         return
 
-    replied = msg.reply_to_message
-    target = replied.from_user
-    if not target:
+    target = reply_msg.from_user
+    if target.id == context.bot.id:
+        message.reply_text("Không thể báo cáo chính bot.")
         return
 
-    target_username = f"@{target.username}" if target.username else "Không có"
-    replied_content = replied.text or replied.caption or "[Tin nhắn media / không có văn bản]"
+    if is_user_admin(chat, target.id):
+        message.reply_text("Không thể báo cáo Quản trị viên của nhóm.")
+        return
+
+    # Trích xuất nội dung tin nhắn được reply
+    reported_content = (
+        reply_msg.text
+        or reply_msg.caption
+        or "[Phương tiện / Nhãn dán / Tệp tin]"
+    )
+    if len(reported_content) > 500:
+        reported_content = reported_content[:500] + "..."
+
+    target_name = html.escape(target.full_name or target.first_name)
+    target_username = f"@{target.username}" if target.username else "Không có username"
+    chat_title = html.escape(chat.title or "Nhóm chat")
 
     admin_text = (
-        f"📢 Có báo cáo từ thành viên ({chat.title})\n\n"
-        f"👤 {target.full_name} - {target_username} - {target.id}\n"
-        f"👉🏻 {replied_content}"
+        f"📢 Có báo cáo từ thành viên (<b>{chat_title}</b>)\n\n"
+        f"👤 {target_name} - {html.escape(target_username)} - <code>{target.id}</code>\n"
+        f"👉🏻 {html.escape(reported_content)}"
     )
 
-    keyboard = InlineKeyboardMarkup([
+    keyboard = InlineKeyboardMarkup(
         [
-            InlineKeyboardButton("⚠️ Cảnh cáo", callback_data=f"rep_warn:{chat.id}:{target.id}"),
-            InlineKeyboardButton("🔇 Cấm chat (2h)", callback_data=f"rep_mute:{chat.id}:{target.id}"),
-            InlineKeyboardButton("🚫 Ban", callback_data=f"rep_ban:{chat.id}:{target.id}"),
+            [
+                InlineKeyboardButton(
+                    text="⚠️ Cảnh cáo",
+                    callback_data=f"rep_act|warn|{chat.id}|{target.id}|{reply_msg.message_id}",
+                ),
+                InlineKeyboardButton(
+                    text="🔇 Cấm chat (2h)",
+                    callback_data=f"rep_act|mute|{chat.id}|{target.id}|{reply_msg.message_id}",
+                ),
+                InlineKeyboardButton(
+                    text="🚫 Ban",
+                    callback_data=f"rep_act|ban|{chat.id}|{target.id}|{reply_msg.message_id}",
+                ),
+            ]
         ]
-    ])
+    )
 
-    # Gửi báo cáo tới chat riêng của toàn bộ Admin trong nhóm
     try:
-        admins = await context.bot.get_chat_administrators(chat.id)
+        admins = chat.get_administrators()
         for admin in admins:
             if admin.user.is_bot:
                 continue
             try:
-                await context.bot.send_message(
+                context.bot.send_message(
                     chat_id=admin.user.id,
                     text=admin_text,
+                    parse_mode=ParseMode.HTML,
                     reply_markup=keyboard,
                 )
-            except TelegramError:
-                # Admin chưa /start bot hoặc đã chặn bot
-                continue
-    except TelegramError:
-        pass
+            except BadRequest:
+                pass
+    except Exception as e:
+        LOGGER.warning(f"Lỗi khi gửi báo cáo đến Admin: {e}")
 
-    # Phản hồi trên nhóm
-    await msg.reply_text(
+    message.reply_text(
         "❗️ Báo cáo đã được gửi đến Admins \n"
         "💠 Đang chờ quyết định của Admins"
     )
 
 
-async def report_action_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def report_action_callback(update: Update, context: CallbackContext):
     query = update.callback_query
-    await query.answer()
-
-    parts = query.data.split(":")
-    action, chat_id, target_id = parts[0], int(parts[1]), int(parts[2])
-
-    # Kiểm tra lại quyền admin của người bấm nút
-    try:
-        member = await context.bot.get_chat_member(chat_id, query.from_user.id)
-        if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
-            await query.answer("Bạn không có quyền quản trị trong nhóm này!", show_alert=True)
-            return
-    except TelegramError:
-        await query.answer("Không thể xác minh quyền quản trị.", show_alert=True)
+    admin_user = update.effective_user
+    data = query.data.split("|")
+    if len(data) != 5:
         return
 
+    _, action, chat_id_str, target_id_str, msg_id_str = data
+    chat_id = int(chat_id_str)
+    target_id = int(target_id_str)
+
     try:
-        if action == "rep_warn":
-            key = (chat_id, target_id)
-            USER_WARNS[key] = USER_WARNS.get(key, 0) + 1
-            count = USER_WARNS[key]
-            result_note = f"⚠️ Đã cảnh cáo người dùng `{target_id}` (Lần {count})."
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=f"⚠️ Người dùng có ID `{target_id}` đã bị Admin cảnh cáo (Lần {count}).",
-                parse_mode=ParseMode.MARKDOWN,
-            )
+        chat = context.bot.get_chat(chat_id)
+        if not is_user_admin(chat, admin_user.id):
+            query.answer("Bạn không còn là Quản trị viên của nhóm này!", show_alert=True)
+            return
 
-        elif action == "rep_mute":
-            until = datetime.now(timezone.utc) + timedelta(hours=2)
-            await context.bot.restrict_chat_member(
-                chat_id=chat_id,
-                user_id=target_id,
+        member = chat.get_member(target_id)
+        target_user = member.user
+        target_mention = mention_html(target_user.id, html.escape(target_user.first_name))
+        admin_mention = mention_html(admin_user.id, html.escape(admin_user.first_name))
+
+        if action == "warn":
+            warn(
+                target_user,
+                chat,
+                "Vi phạm nội quy (Xử lý qua báo cáo thành viên)",
+                query.message,
+                admin_user,
+            )
+            result_note = f"✅ Đã cảnh cáo {target_mention} bởi {admin_mention}."
+        elif action == "mute":
+            until_ts = int(time.time()) + 7200  # 2 giờ
+            context.bot.restrict_chat_member(
+                chat_id,
+                target_id,
                 permissions=ChatPermissions(can_send_messages=False),
-                until_date=until,
+                until_date=until_ts,
             )
-            result_note = f"🔇 Đã cấm chat (Mute 2h) người dùng `{target_id}`."
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=f"🔇 Người dùng có ID `{target_id}` đã bị cấm chat 2 giờ theo quyết định của Admin.",
-                parse_mode=ParseMode.MARKDOWN,
+            context.bot.send_message(
+                chat_id,
+                f"Đã cấm chat {target_mention} trong thời gian <b>2h</b> theo quyết định của Quản trị viên!",
+                parse_mode=ParseMode.HTML,
             )
-
-        elif action == "rep_ban":
-            await context.bot.ban_chat_member(chat_id=chat_id, user_id=target_id)
-            result_note = f"🚫 Đã Ban người dùng `{target_id}` khỏi nhóm."
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=f"🚫 Người dùng có ID `{target_id}` đã bị Ban khỏi nhóm theo quyết định của Admin.",
-                parse_mode=ParseMode.MARKDOWN,
+            result_note = f"✅ Đã cấm chat (2h) {target_mention} bởi {admin_mention}."
+        elif action == "ban":
+            chat.ban_member(target_id)
+            context.bot.send_message(
+                chat_id,
+                f"Đã cấm {target_mention} khỏi nhóm theo quyết định của Quản trị viên!",
+                parse_mode=ParseMode.HTML,
             )
+            result_note = f"✅ Đã cấm khỏi nhóm {target_mention} bởi {admin_mention}."
         else:
             return
 
-        await query.edit_message_text(
-            text=f"{query.message.text}\n\n✅ **Đã xử lý bởi {query.from_user.full_name}:**\n{result_note}",
-            parse_mode=ParseMode.MARKDOWN,
+        query.answer("Đã xử lý báo cáo!")
+        query.message.edit_text(
+            text=query.message.text_html + f"\n\n{result_note}",
+            parse_mode=ParseMode.HTML,
         )
-    except TelegramError as e:
-        await query.answer(f"Lỗi thực thi: {e.message}", show_alert=True)
+    except BadRequest as excp:
+        query.answer(f"Không thể thực hiện: {excp.message}", show_alert=True)
+    except Exception as e:
+        LOGGER.warning(f"Lỗi xử lý nút báo cáo: {e}")
+        query.answer("Đã xảy ra lỗi khi xử lý.", show_alert=True)
 
 
-# ==========================================
-# 2. LỆNH /settag (CHỈ ADMIN)
-# ==========================================
-
-async def settag_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+# ==============================================================================
+# 2. LỆNH /settag (CHỈ DÀNH CHO ADMIN)
+# ==============================================================================
+@bot_admin
+@user_admin
+def set_member_tag(update: Update, context: CallbackContext):
     chat = update.effective_chat
-    msg = update.effective_message
-
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return
-    if not await is_admin(update, context):
-        return
-
+    message = update.effective_message
     args = context.args
-    target_id = None
-    tag_text = ""
 
-    # Trường hợp 1: Reply tin nhắn -> /settag <tag>
-    if msg.reply_to_message and msg.reply_to_message.from_user:
-        target_id = msg.reply_to_message.from_user.id
-        tag_text = " ".join(args).strip()
-    # Trường hợp 2: Truyền ID hoặc @username -> /settag <id/@user> <tag>
-    elif len(args) >= 2:
-        raw_target = args[0]
-        tag_text = " ".join(args[1:]).strip()
-        if raw_target.isdigit():
-            target_id = int(raw_target)
-        elif raw_target.startswith("@"):
-            try:
-                # Lưu ý: Bot API chỉ resolve @username trực tiếp nếu có sẵn trong cache/nhóm
-                # Nếu bot có database lưu user_id theo username, hãy tra ở đây.
-                chat_info = await context.bot.get_chat(raw_target)
-                target_id = chat_info.id
-            except TelegramError:
-                await msg.reply_text("❌ Không tìm thấy người dùng từ @username này. Hãy dùng ID hoặc reply tin nhắn.")
-                await delete_cmd_msg(update)
-                return
-
-    if not target_id or not tag_text:
-        await msg.reply_text("Cú pháp: `/settag <id/@username/reply> <tag>`", parse_mode=ParseMode.MARKDOWN)
-        await delete_cmd_msg(update)
+    if chat.type == "private":
+        message.reply_text("Lệnh này chỉ sử dụng trong nhóm chat.")
         return
 
-    if len(tag_text) > 16:
-        await msg.reply_text("❌ Tag (custom title) tối đa 16 ký tự theo giới hạn của Telegram.")
-        await delete_cmd_msg(update)
+    user_id, tag_text = extract_user_and_text(message, args)
+    if not user_id:
+        message.reply_text(
+            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của người muốn đặt tag."
+        )
+        return
+
+    if not tag_text or not tag_text.strip():
+        message.reply_text("Vui lòng nhập nội dung tag muốn đặt cho thành viên này.")
+        return
+
+    tag_clean = tag_text.strip()[:16]  # Giới hạn tối đa 16 ký tự của Telegram
+
+    try:
+        member = chat.get_member(user_id)
+    except BadRequest:
+        message.reply_text("Không tìm thấy thành viên này trong nhóm.")
+        return
+
+    if member.status == "creator":
+        message.reply_text("Không thể chỉnh sửa tag của Chủ nhóm.")
         return
 
     try:
-        member = await context.bot.get_chat_member(chat.id, target_id)
-        # Telegram yêu cầu user phải là admin mới đặt được custom title
-        if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
-            await context.bot.promote_chat_member(
+        # Nếu chưa phải admin, thăng quyền tối thiểu (không cấp đặc quyền quản trị) để gắn tag thành viên
+        if member.status != "administrator":
+            context.bot.promote_chat_member(
                 chat_id=chat.id,
-                user_id=target_id,
-                can_manage_chat=True,  # Quyền tối thiểu để trở thành admin nhận tag
+                user_id=user_id,
+                can_manage_chat=True,
+                can_change_info=False,
+                can_delete_messages=False,
+                can_invite_users=False,
+                can_restrict_members=False,
+                can_pin_messages=False,
+                can_promote_members=False,
+                can_manage_voice_chats=False,
             )
-        await context.bot.set_chat_administrator_custom_title(
+        context.bot.set_chat_administrator_custom_title(
             chat_id=chat.id,
-            user_id=target_id,
-            custom_title=tag_text,
+            user_id=user_id,
+            custom_title=tag_clean,
         )
-        await context.bot.send_message(
-            chat_id=chat.id,
-            text=f"✅ Đã cập nhật tag **{tag_text}** cho `{target_id}`.",
-            parse_mode=ParseMode.MARKDOWN,
+        target_mention = mention_html(member.user.id, html.escape(member.user.first_name))
+        message.reply_text(
+            f"Đã đặt tag thành viên cho {target_mention} thành: <b>{html.escape(tag_clean)}</b>",
+            parse_mode=ParseMode.HTML,
         )
-    except TelegramError as e:
-        await context.bot.send_message(
-            chat_id=chat.id,
-            text=f"❌ Không thể đặt tag: {e.message}\n(Đảm bảo bot có quyền Thêm quản trị viên).",
+    except BadRequest as excp:
+        message.reply_text(
+            f"Không thể đặt tag cho thành viên này (Bot cần có quyền Thêm quản trị viên mới).\nChi tiết: {excp.message}"
         )
 
-    await delete_cmd_msg(update)
 
+# ==============================================================================
+# 3. HỆ THỐNG GIVEAWAY (/giveaway, /huyga, /ganow, /giveaways, /reroll)
+# ==============================================================================
+def build_giveaway_text(ga: dict) -> str:
+    prize = html.escape(ga["prize"])
+    host_display = html.escape(ga["host_display"])
+    winners_count = ga["winners_count"]
+    end_str = format_vn_time(ga["end_time"])
+    participants_count = len(ga["participants"])
 
-# ==========================================
-# 3. HỆ THỐNG GIVEAWAY (CHỈ ADMIN)
-# ==========================================
-
-def build_ga_text(ga: dict) -> str:
-    end_str = ga["end_time"].strftime("%H:%M %d/%m/%Y")
     return (
-        f"🎁 GIVEAWAY: {ga['prize']}\n\n"
-        f"🏷 Nhà tài trợ: {ga['sponsor']}\n"
-        f"📦 Số lượng: {ga['winners_count']}\n"
+        f"🎁 GIVEAWAY: {prize}\n\n"
+        f"🏷 Nhà tài trợ: {host_display}\n"
+        f"📦 Số lượng: {winners_count}\n"
         f"⏳ Hạn tham gia: {end_str}\n\n"
-        f"👥 Đã tham gia: {len(ga['participants'])}"
+        f"👥 Đã tham gia: {participants_count}"
     )
 
 
-def build_ga_keyboard(ga_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🎉 Tham gia Giveaway", callback_data=f"ga_join:{ga_id}")]
-    ])
+def build_giveaway_keyboard(ga_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    text="🎉 Tham gia Giveaway",
+                    callback_data=f"ga_join|{ga_id}",
+                )
+            ]
+        ]
+    )
 
 
-async def finish_giveaway(context: ContextTypes.DEFAULT_TYPE, ga_id: str):
-    """Kết thúc giveaway, chọn ngẫu nhiên người thắng và công bố."""
+def format_user_tag(user_info: dict) -> str:
+    if user_info.get("username"):
+        return f"@{user_info['username']}"
+    return mention_html(user_info["id"], html.escape(user_info["name"]))
+
+
+def finish_giveaway(bot, ga_id: str, is_reroll: bool = False):
     ga = ACTIVE_GIVEAWAYS.pop(ga_id, None)
     if not ga:
         return
 
-    # Hủy job hẹn giờ nếu được gọi sớm từ /ganow
-    if ga.get("job"):
-        ga["job"].schedule_removal()
+    FINISHED_GIVEAWAYS[ga["target_chat_id"]] = ga
+    participants: List[dict] = list(ga["participants"].values())
+    winners_count = ga["winners_count"]
+    prize = html.escape(ga["prize"])
+    host_display = html.escape(ga["host_display"])
 
-    # Xóa nút tham gia trên tin nhắn gốc
+    # Gỡ nút tham gia ở tin nhắn gốc
     try:
-        await context.bot.edit_message_reply_markup(
-            chat_id=ga["chat_id"],
+        bot.edit_message_text(
+            chat_id=ga["target_chat_id"],
             message_id=ga["message_id"],
-            reply_markup=None,
+            text=build_giveaway_text(ga) + "\n\n🔒 <b>Đã kết thúc!</b>",
+            parse_mode=ParseMode.HTML,
         )
-    except TelegramError:
+    except Exception:
         pass
 
-    # Lưu lại để dùng cho /reroll
-    LAST_GIVEAWAYS[ga["chat_id"]] = ga
-
-    participants = list(ga["participants"].values())  # danh sách @username hoặc tên
     if not participants:
-        await context.bot.send_message(
-            chat_id=ga["chat_id"],
-            text=f"🎁 GIVEAWAY: {ga['prize']}\n\n😢 Không có ai tham gia giveaway này.",
-        )
-        return
-
-    win_count = min(ga["winners_count"], len(participants))
-    winners = random.sample(participants, win_count)
-    winners_str = ", ".join(winners)
-
-    result_text = (
-        f"🎁 Phần thưởng: {ga['prize']}\n\n"
-        f"🍀 Người may mắn: {winners_str}\n\n"
-        f"Vui lòng vào nhắn tin cho {ga['sponsor']} để nhận giải thưởng nhé!"
-    )
-    await context.bot.send_message(chat_id=ga["chat_id"], text=result_text)
-
-
-async def ga_timer_job(context: ContextTypes.DEFAULT_TYPE):
-    ga_id = context.job.data
-    await finish_giveaway(context, ga_id)
-
-
-async def giveaway_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    msg = update.effective_message
-    user = update.effective_user
-    args = context.args
-
-    target_chat_id = chat.id
-
-    # Nếu dùng trong chat riêng: /giveaway @tenkenh <thoigian> <songuoithang> <phanthuong>
-    if chat.type == ChatType.PRIVATE:
-        if len(args) < 4:
-            await msg.reply_text(
-                "Cú pháp trong chat riêng:\n`/giveaway @tenkenh <thời_gian> <số_người_thắng> <giải_thưởng>`",
-                parse_mode=ParseMode.MARKDOWN,
-            )
-            return
-        channel_ref = args[0]
-        try:
-            target_chat = await context.bot.get_chat(channel_ref)
-            target_chat_id = target_chat.id
-        except TelegramError:
-            await msg.reply_text("❌ Không tìm thấy kênh/nhóm hoặc bot chưa được thêm vào kênh đó.")
-            return
-
-        if not await is_admin(update, context, chat_id=target_chat_id):
-            await msg.reply_text("❌ Bạn không phải Admin của kênh/nhóm này.")
-            return
-        args = args[1:]
-    else:
-        if not await is_admin(update, context):
-            return
-
-    end_time, used_tokens = parse_giveaway_time(args)
-    if not end_time or len(args) < used_tokens + 2:
-        await context.bot.send_message(
-            chat_id=chat.id,
+        bot.send_message(
+            chat_id=ga["target_chat_id"],
             text=(
-                "❌ Sai cú pháp.\n"
-                "Ví dụ: `/giveaway 2h 3 Nitro` hoặc `/giveaway 20:00 2 Card 50k` hoặc `/giveaway 20:00 09/11 1 VIP`"
+                f"🎁 Phần thưởng: {prize}\n\n"
+                f"🍀 Người may mắn: Không có thành viên nào tham gia.\n\n"
+                f"Giveaway đã kết thúc mà không có người trúng giải."
             ),
-            parse_mode=ParseMode.MARKDOWN,
+            parse_mode=ParseMode.HTML,
         )
-        await delete_cmd_msg(update)
         return
 
-    try:
-        winners_count = int(args[used_tokens])
-        if winners_count <= 0:
-            raise ValueError
-    except ValueError:
-        await context.bot.send_message(chat_id=chat.id, text="❌ Số người thắng phải là số nguyên dương.")
-        await delete_cmd_msg(update)
+    actual_winners_num = min(winners_count, len(participants))
+    winners = random.sample(participants, actual_winners_num)
+    winners_str = ", ".join(format_user_tag(w) for w in winners)
+
+    prefix = "🔄 <b>QUAY LẠI GIẢI THƯỞNG (REROLL)</b>\n\n" if is_reroll else ""
+    result_text = (
+        f"{prefix}"
+        f"🎁 Phần thưởng: {prize}\n\n"
+        f"🍀 Người may mắn: {winners_str}\n\n"
+        f"Vui lòng vào nhắn tin cho {host_display} để nhận giải thưởng nhé!"
+    )
+
+    bot.send_message(
+        chat_id=ga["target_chat_id"],
+        text=result_text,
+        parse_mode=ParseMode.HTML,
+    )
+
+
+def _ga_timer_job(context: CallbackContext):
+    ga_id = context.job.context
+    if ga_id in ACTIVE_GIVEAWAYS:
+        finish_giveaway(context.bot, ga_id)
+
+
+def start_giveaway(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    raw_text = message.text.strip()
+
+    # Tách lệnh đầu tiên
+    parts_cmd = raw_text.split(None, 1)
+    if len(parts_cmd) < 2:
+        if chat.type == "private":
+            message.reply_text(
+                "Cú pháp trong chat riêng:\n"
+                "<code>/giveaway @ten_kenh thời_gian số_người_thắng giải_thưởng</code>\n"
+                "Ví dụ: <code>/giveaway @kenhcuatoi 20:00 2 Thẻ cào 50k</code>",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            message.reply_text(
+                "Cú pháp trong nhóm:\n"
+                "<code>/giveaway thời_gian số_người_thắng giải_thưởng</code>\n"
+                "Ví dụ: <code>/giveaway 20:00 2 Thẻ cào 50k</code> hoặc <code>/giveaway 20:00 09/11 1 Nitro</code>",
+                parse_mode=ParseMode.HTML,
+            )
         return
 
-    prize = " ".join(args[used_tokens + 1:]).strip()
-    sponsor = format_username(user)
-    ga_id = f"{target_chat_id}_{int(datetime.now().timestamp())}"
+    rest = parts_cmd[1].strip()
+
+    # Trường hợp 1: Gọi trong chat riêng -> tham số đầu phải là @tenkenh hoặc ID kênh
+    if chat.type == "private":
+        tokens = rest.split(None, 1)
+        if len(tokens) < 2:
+            message.reply_text("Vui lòng nhập đầy đủ: @tên_kênh, thời gian, số người thắng và giải thưởng.")
+            return
+        channel_ref, rest = tokens[0], tokens[1].strip()
+        try:
+            target_chat = context.bot.get_chat(channel_ref)
+        except BadRequest:
+            message.reply_text("Không tìm thấy kênh/nhóm này hoặc bot chưa được thêm vào kênh.")
+            return
+
+        if not is_user_admin(target_chat, user.id):
+            message.reply_text("Bạn phải là Quản trị viên của kênh/nhóm đó mới có thể tạo Giveaway!")
+            return
+        target_chat_id = target_chat.id
+    else:
+        # Trường hợp 2: Gọi trong nhóm -> kiểm tra Admin nhóm
+        if not is_user_admin(chat, user.id):
+            message.reply_text("Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày")
+            try:
+                message.delete()
+            except BadRequest:
+                pass
+            return
+        target_chat_id = chat.id
+
+    # Tách thời gian (hỗ trợ cả dạng 1 từ như "20:00", "2h" và dạng 2 từ như "20:00 09/11")
+    match_two_word_time = re.match(
+        r"^(\d{1,2}:\d{2}\s+\d{1,2}/\d{1,2}(?:/\d{2,4})?)\s+(\d+)\s+(.+)$",
+        rest,
+        re.DOTALL,
+    )
+    match_one_word_time = re.match(
+        r"^(\S+)\s+(\d+)\s+(.+)$",
+        rest,
+        re.DOTALL,
+    )
+
+    if match_two_word_time:
+        time_str = match_two_word_time.group(1)
+        winners_str = match_two_word_time.group(2)
+        prize = match_two_word_time.group(3).strip()
+    elif match_one_word_time:
+        time_str = match_one_word_time.group(1)
+        winners_str = match_one_word_time.group(2)
+        prize = match_one_word_time.group(3).strip()
+    else:
+        message.reply_text(
+            "Sai cú pháp! Vui lòng kiểm tra lại thời gian, số người thắng và tên giải thưởng."
+        )
+        return
+
+    end_time = parse_giveaway_endtime(time_str)
+    if not end_time:
+        message.reply_text(
+            "Định dạng thời gian không hợp lệ!\n"
+            "• Ví dụ khoảng thời gian: <code>30m</code>, <code>2h</code>, <code>1d</code>\n"
+            "• Ví dụ mốc giờ: <code>20:00</code> hoặc <code>20:00 09/11</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    winners_count = int(winners_str)
+    if winners_count <= 0:
+        message.reply_text("Số người thắng phải lớn hơn 0.")
+        return
+
+    now = datetime.datetime.now(VN_TZ)
+    delay_seconds = (end_time - now).total_seconds()
+    if delay_seconds < 10:
+        message.reply_text("Thời gian kết thúc Giveaway phải cách hiện tại ít nhất 10 giây.")
+        return
+
+    host_display = f"@{user.username}" if user.username else user.full_name
+    ga_id = f"{target_chat_id}_{int(time.time())}"
 
     ga_data = {
         "id": ga_id,
-        "chat_id": target_chat_id,
-        "message_id": None,
+        "target_chat_id": target_chat_id,
+        "host_id": user.id,
+        "host_display": host_display,
         "prize": prize,
-        "sponsor": sponsor,
         "winners_count": winners_count,
         "end_time": end_time,
-        "participants": {},  # {user_id: "@username"}
-        "job": None,
+        "participants": {},
+        "message_id": None,
     }
 
     try:
-        sent = await context.bot.send_message(
+        sent_msg = context.bot.send_message(
             chat_id=target_chat_id,
-            text=build_ga_text(ga_data),
-            reply_markup=build_ga_keyboard(ga_id),
+            text=build_giveaway_text(ga_data),
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_giveaway_keyboard(ga_id),
         )
-        ga_data["message_id"] = sent.message_id
-    except TelegramError as e:
-        await context.bot.send_message(chat_id=chat.id, text=f"❌ Không thể đăng Giveaway: {e.message}")
-        await delete_cmd_msg(update)
+        ga_data["message_id"] = sent_msg.message_id
+        ACTIVE_GIVEAWAYS[ga_id] = ga_data
+
+        context.job_queue.run_once(
+            _ga_timer_job,
+            when=delay_seconds,
+            context=ga_id,
+            name=f"ga_{ga_id}",
+        )
+
+        if chat.type == "private":
+            message.reply_text(
+                f"✅ Đã đăng Giveaway lên kênh/nhóm thành công! Kết thúc vào {format_vn_time(end_time)}."
+            )
+    except BadRequest as excp:
+        message.reply_text(
+            f"Không thể đăng Giveaway lên kênh/nhóm này (hãy đảm bảo bot là Quản trị viên và có quyền đăng bài).\nChi tiết: {excp.message}"
+        )
+
+
+def giveaway_join_callback(update: Update, context: CallbackContext):
+    query = update.callback_query
+    user = update.effective_user
+    parts = query.data.split("|", 1)
+    if len(parts) != 2:
         return
 
-    delay_seconds = max(1, (end_time - datetime.now(VN_TZ)).total_seconds())
-    job = context.job_queue.run_once(ga_timer_job, when=delay_seconds, data=ga_id, name=ga_id)
-    ga_data["job"] = job
-    ACTIVE_GIVEAWAYS[ga_id] = ga_data
-
-    if chat.type == ChatType.PRIVATE:
-        await msg.reply_text(f"✅ Đã tạo Giveaway thành công trên kênh `{target_chat_id}`!", parse_mode=ParseMode.MARKDOWN)
-
-    await delete_cmd_msg(update)
-
-
-async def ga_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    user = query.from_user
-    ga_id = query.data.split(":", 1)[1]
-
+    ga_id = parts[1]
     ga = ACTIVE_GIVEAWAYS.get(ga_id)
     if not ga:
-        await query.answer("Giveaway này đã kết thúc hoặc bị hủy!", show_alert=True)
+        query.answer("Giveaway này đã kết thúc hoặc bị hủy!", show_alert=True)
         return
 
     if user.id in ga["participants"]:
-        await query.answer("Bạn đã tham gia Giveaway này rồi!", show_alert=True)
+        query.answer("Bạn đã đăng ký tham gia Giveaway này rồi!", show_alert=False)
         return
 
-    ga["participants"][user.id] = format_username(user)
-    await query.answer("🎉 Bạn đã tham gia Giveaway thành công!")
+    ga["participants"][user.id] = {
+        "id": user.id,
+        "username": user.username,
+        "name": user.full_name or user.first_name,
+    }
 
+    query.answer("🎉 Đăng ký tham gia Giveaway thành công!")
     try:
-        await query.edit_message_text(
-            text=build_ga_text(ga),
-            reply_markup=build_ga_keyboard(ga_id),
+        query.message.edit_text(
+            text=build_giveaway_text(ga),
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_giveaway_keyboard(ga_id),
         )
-    except TelegramError:
+    except BadRequest:
         pass
 
 
-async def huyga_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    if chat.type != ChatType.PRIVATE and not await is_admin(update, context):
-        return
-
-    # Tìm tất cả GA đang chạy trong chat hiện tại (hoặc tất cả nếu dùng từ DM)
-    to_cancel = [
-        ga_id for ga_id, ga in ACTIVE_GIVEAWAYS.items()
-        if chat.type == ChatType.PRIVATE or ga["chat_id"] == chat.id
-    ]
-
-    if not to_cancel:
-        await context.bot.send_message(chat_id=chat.id, text="Hiện không có Giveaway nào đang diễn ra.")
-        await delete_cmd_msg(update)
-        return
-
-    for ga_id in to_cancel:
-        ga = ACTIVE_GIVEAWAYS.pop(ga_id)
-        if ga.get("job"):
-            ga["job"].schedule_removal()
+def _get_target_chat_giveaways(chat, user, args) -> Optional[int]:
+    """Xác định chat_id mục tiêu (nhóm hiện tại hoặc @channel nếu gọi từ chat riêng)."""
+    if chat.type == "private":
+        if not args:
+            return None
         try:
-            await context.bot.edit_message_reply_markup(
-                chat_id=ga["chat_id"],
-                message_id=ga["message_id"],
-                reply_markup=None,
-            )
-        except TelegramError:
-            pass
-        await context.bot.send_message(
-            chat_id=ga["chat_id"],
-            text="📢 Thông báo: Giveaway đã bị huỷ\n \n💭 Xin được chia buồn cùng chư vị",
-        )
-
-    await delete_cmd_msg(update)
+            target_chat = dispatcher.bot.get_chat(args[0])
+            if not is_user_admin(target_chat, user.id):
+                return -1
+            return target_chat.id
+        except BadRequest:
+            return None
+    else:
+        if not is_user_admin(chat, user.id):
+            return -1
+        return chat.id
 
 
-async def ganow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def cancel_giveaway(update: Update, context: CallbackContext):
     chat = update.effective_chat
-    if chat.type != ChatType.PRIVATE and not await is_admin(update, context):
+    user = update.effective_user
+    message = update.effective_message
+    args = context.args
+
+    target_chat_id = _get_target_chat_giveaways(chat, user, args)
+    if target_chat_id == -1:
+        if chat.type != "private":
+            message.reply_text("Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày")
+            try:
+                message.delete()
+            except BadRequest:
+                pass
+        else:
+            message.reply_text("Bạn không phải Quản trị viên của kênh/nhóm này.")
+        return
+    if not target_chat_id:
+        message.reply_text("Trong chat riêng, vui lòng dùng: /huyga @ten_kenh")
         return
 
-    target_ids = [
-        ga_id for ga_id, ga in ACTIVE_GIVEAWAYS.items()
-        if chat.type == ChatType.PRIVATE or ga["chat_id"] == chat.id
-    ]
-
-    if not target_ids:
-        await context.bot.send_message(chat_id=chat.id, text="Không có Giveaway nào đang chạy để quay ngay.")
-        await delete_cmd_msg(update)
+    chat_gas = [gid for gid, g in ACTIVE_GIVEAWAYS.items() if g["target_chat_id"] == target_chat_id]
+    if not chat_gas:
+        message.reply_text("Hiện không có Giveaway nào đang diễn ra để hủy.")
         return
 
-    for ga_id in target_ids:
-        await finish_giveaway(context, ga_id)
+    for gid in chat_gas:
+        ga = ACTIVE_GIVEAWAYS.pop(gid, None)
+        for job in context.job_queue.get_jobs_by_name(f"ga_{gid}"):
+            job.schedule_removal()
+        if ga and ga.get("message_id"):
+            try:
+                context.bot.edit_message_text(
+                    chat_id=target_chat_id,
+                    message_id=ga["message_id"],
+                    text=build_giveaway_text(ga) + "\n\n❌ <b>Giveaway đã bị hủy!</b>",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
 
-    await delete_cmd_msg(update)
+    context.bot.send_message(
+        chat_id=target_chat_id,
+        text=(
+            "📢 Thông báo: Giveaway đã bị huỷ\n"
+            " \n"
+            "💭 Xin được chia buồn cùng chư vị"
+        ),
+    )
+    if chat.type == "private":
+        message.reply_text("✅ Đã hủy toàn bộ Giveaway đang chạy trên kênh/nhóm.")
 
 
-async def giveaways_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def giveaway_now(update: Update, context: CallbackContext):
     chat = update.effective_chat
-    if chat.type != ChatType.PRIVATE and not await is_admin(update, context):
+    user = update.effective_user
+    message = update.effective_message
+    args = context.args
+
+    target_chat_id = _get_target_chat_giveaways(chat, user, args)
+    if target_chat_id == -1:
+        if chat.type != "private":
+            message.reply_text("Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày")
+            try:
+                message.delete()
+            except BadRequest:
+                pass
+        else:
+            message.reply_text("Bạn không phải Quản trị viên của kênh/nhóm này.")
+        return
+    if not target_chat_id:
+        message.reply_text("Trong chat riêng, vui lòng dùng: /ganow @ten_kenh")
         return
 
-    items = [
-        ga for ga in ACTIVE_GIVEAWAYS.values()
-        if chat.type == ChatType.PRIVATE or ga["chat_id"] == chat.id
-    ]
-
-    if not items:
-        await context.bot.send_message(chat_id=chat.id, text="📭 Hiện không có Giveaway nào đang hoạt động.")
-        await delete_cmd_msg(update)
+    chat_gas = [gid for gid, g in ACTIVE_GIVEAWAYS.items() if g["target_chat_id"] == target_chat_id]
+    if not chat_gas:
+        message.reply_text("Hiện không có Giveaway nào đang diễn ra.")
         return
 
-    lines = ["📋 **Danh sách Giveaway đang diễn ra:**\n"]
-    for idx, ga in enumerate(items, 1):
-        end_str = ga["end_time"].strftime("%H:%M %d/%m")
+    # Quay thưởng ngay cho giveaway mới nhất
+    latest_gid = chat_gas[-1]
+    for job in context.job_queue.get_jobs_by_name(f"ga_{latest_gid}"):
+        job.schedule_removal()
+    finish_giveaway(context.bot, latest_gid)
+
+    if chat.type == "private":
+        message.reply_text("✅ Đã quay thưởng Giveaway ngay lập tức!")
+
+
+def list_giveaways(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    args = context.args
+
+    target_chat_id = _get_target_chat_giveaways(chat, user, args)
+    if target_chat_id == -1:
+        if chat.type != "private":
+            message.reply_text("Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày")
+            try:
+                message.delete()
+            except BadRequest:
+                pass
+        else:
+            message.reply_text("Bạn không phải Quản trị viên của kênh/nhóm này.")
+        return
+    if not target_chat_id:
+        message.reply_text("Trong chat riêng, vui lòng dùng: /giveaways @ten_kenh")
+        return
+
+    chat_gas = [g for g in ACTIVE_GIVEAWAYS.values() if g["target_chat_id"] == target_chat_id]
+    if not chat_gas:
+        message.reply_text("Hiện không có Giveaway nào đang diễn ra.")
+        return
+
+    lines = ["📋 <b>DANH SÁCH GIVEAWAY ĐANG DIỄN RA:</b>\n"]
+    for idx, ga in enumerate(chat_gas, start=1):
         lines.append(
-            f"{idx}. 🎁 **{ga['prize']}** — SL: `{ga['winners_count']}` — "
-            f"Tham gia: `{len(ga['participants'])}` — Hạn: `{end_str}`"
+            f"{idx}. 🎁 <b>{html.escape(ga['prize'])}</b>\n"
+            f"   • Số giải: {ga['winners_count']} | Đã tham gia: {len(ga['participants'])}\n"
+            f"   • Kết thúc: {format_vn_time(ga['end_time'])}"
         )
 
-    await context.bot.send_message(
-        chat_id=chat.id,
-        text="\n".join(lines),
-        parse_mode=ParseMode.MARKDOWN,
-    )
-    await delete_cmd_msg(update)
+    message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
-async def reroll_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def reroll_giveaway(update: Update, context: CallbackContext):
     chat = update.effective_chat
-    if chat.type != ChatType.PRIVATE and not await is_admin(update, context):
+    user = update.effective_user
+    message = update.effective_message
+    args = context.args
+
+    target_chat_id = _get_target_chat_giveaways(chat, user, args)
+    if target_chat_id == -1:
+        if chat.type != "private":
+            message.reply_text("Bạn cần donate 500k để trải nghiệm quyền Admin 1 ngày")
+            try:
+                message.delete()
+            except BadRequest:
+                pass
+        else:
+            message.reply_text("Bạn không phải Quản trị viên của kênh/nhóm này.")
+        return
+    if not target_chat_id:
+        message.reply_text("Trong chat riêng, vui lòng dùng: /reroll @ten_kenh")
         return
 
-    ga = LAST_GIVEAWAYS.get(chat.id)
-    if not ga and chat.type == ChatType.PRIVATE and LAST_GIVEAWAYS:
-        # Nếu gọi từ DM, lấy giveaway kết thúc gần nhất
-        ga = list(LAST_GIVEAWAYS.values())[-1]
-
-    if not ga or not ga["participants"]:
-        await context.bot.send_message(chat_id=chat.id, text="❌ Không có Giveaway nào gần đây để reroll.")
-        await delete_cmd_msg(update)
+    last_ga = FINISHED_GIVEAWAYS.get(target_chat_id)
+    if not last_ga:
+        message.reply_text("Chưa có Giveaway nào đã kết thúc gần đây để quay lại (reroll).")
         return
 
-    participants = list(ga["participants"].values())
-    win_count = min(ga["winners_count"], len(participants))
-    winners = random.sample(participants, win_count)
-    winners_str = ", ".join(winners)
+    # Nạp tạm lại vào ACTIVE_GIVEAWAYS để gọi hàm quay thưởng với cờ is_reroll=True
+    ACTIVE_GIVEAWAYS[last_ga["id"]] = last_ga
+    finish_giveaway(context.bot, last_ga["id"], is_reroll=True)
 
-    result_text = (
-        f"🎁 Phần thưởng: {ga['prize']}\n\n"
-        f"🍀 Người may mắn: {winners_str}\n\n"
-        f"Vui lòng vào nhắn tin cho {ga['sponsor']} để nhận giải thưởng nhé!"
-    )
-    await context.bot.send_message(chat_id=ga["chat_id"], text=result_text)
-    await delete_cmd_msg(update)
-
-
-# ==========================================
-# ĐĂNG KÝ HANDLERS & HELP
-# ==========================================
-
-def setup(application):
-    """Gọi hàm setup(application) từ main.py để nạp module."""
-    application.add_handler(CommandHandler("report", report_cmd))
-    application.add_handler(CallbackQueryHandler(report_action_callback, pattern=r"^rep_(warn|mute|ban):"))
-
-    application.add_handler(CommandHandler("settag", settag_cmd))
-
-    application.add_handler(CommandHandler("giveaway", giveaway_cmd))
-    application.add_handler(CallbackQueryHandler(ga_join_callback, pattern=r"^ga_join:"))
-    application.add_handler(CommandHandler("huyga", huyga_cmd))
-    application.add_handler(CommandHandler("ganow", ganow_cmd))
-    application.add_handler(CommandHandler("giveaways", giveaways_cmd))
-    application.add_handler(CommandHandler("reroll", reroll_cmd))
+    if chat.type == "private":
+        message.reply_text("✅ Đã chọn lại danh sách người chiến thắng Giveaway!")
 
 
 __help__ = """
- ❍ /report (reply)*:* Báo cáo tin nhắn vi phạm đến chat riêng của các Admin.
- ❍ /settag <id/@username/reply> <tag>*:* Đặt tag thành viên (chỉ Admin).
- ❍ /giveaway <thời_gian> <số_người_thắng> <giải_thưởng>*:* Tạo Giveaway (hỗ trợ 2h, 20:00, 20:00 09/11). Trong chat riêng dùng `/giveaway @kenh ...`
- ❍ /giveaways*:* Xem các Giveaway đang diễn ra.
- ❍ /ganow*:* Quay thưởng Giveaway ngay lập tức.
- ❍ /huyga*:* Hủy các Giveaway hiện có.
+ ❍ /report*:* Reply một tin nhắn vi phạm để gửi báo cáo trực tiếp đến hộp thư riêng của Quản trị viên.
+
+*Chỉ dành cho Quản trị viên:*
+ ❍ /settag <ID / @username / reply> <tag>*:* Đặt danh hiệu (tag) tùy chỉnh cho thành viên trong nhóm.
+ ❍ /giveaway <thời gian> <số người thắng> <giải thưởng>*:* Tạo sự kiện Giveaway mới trong nhóm.
+   • Trong chat riêng với bot: `/giveaway @ten_kenh <thời gian> <số người thắng> <giải thưởng>`
+   • Định dạng thời gian hỗ trợ khoảng thời gian (`30m`, `2h`, `1d`...) hoặc mốc giờ (`20:00`, `20:00 09/11`).
+ ❍ /ganow*:* Quay thưởng Giveaway ngay lập tức mà không cần chờ hết thời gian.
+ ❍ /giveaways*:* Xem danh sách các Giveaway đang diễn ra.
  ❍ /reroll*:* Chọn lại toàn bộ người chiến thắng của Giveaway gần nhất.
+ ❍ /huyga*:* Hủy các Giveaway đang diễn ra.
 """
 
-__mod_name__ = "Gʀᴏᴜᴘ"
+__mod_name__ = "Group"
+
+REPORT_HANDLER = CommandHandler(
+    "report", report_command, filters=Filters.chat_type.groups, run_async=True
+)
+REPORT_ACTION_CALLBACK = CallbackQueryHandler(
+    report_action_callback, pattern=r"^rep_act\|", run_async=True
+)
+SETTAG_HANDLER = CommandHandler(
+    "settag", set_member_tag, filters=Filters.chat_type.groups, run_async=True
+)
+GIVEAWAY_HANDLER = CommandHandler("giveaway", start_giveaway, run_async=True)
+GIVEAWAY_JOIN_CALLBACK = CallbackQueryHandler(
+    giveaway_join_callback, pattern=r"^ga_join\|", run_async=True
+)
+CANCEL_GA_HANDLER = CommandHandler("huyga", cancel_giveaway, run_async=True)
+GANOW_HANDLER = CommandHandler("ganow", giveaway_now, run_async=True)
+LIST_GA_HANDLER = CommandHandler("giveaways", list_giveaways, run_async=True)
+REROLL_GA_HANDLER = CommandHandler("reroll", reroll_giveaway, run_async=True)
+
+dispatcher.add_handler(REPORT_HANDLER)
+dispatcher.add_handler(REPORT_ACTION_CALLBACK)
+dispatcher.add_handler(SETTAG_HANDLER)
+dispatcher.add_handler(GIVEAWAY_HANDLER)
+dispatcher.add_handler(GIVEAWAY_JOIN_CALLBACK)
+dispatcher.add_handler(CANCEL_GA_HANDLER)
+dispatcher.add_handler(GANOW_HANDLER)
+dispatcher.add_handler(LIST_GA_HANDLER)
+dispatcher.add_handler(REROLL_GA_HANDLER)
