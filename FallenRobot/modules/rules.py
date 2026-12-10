@@ -23,7 +23,7 @@ def get_rules(update: Update, context: CallbackContext):
 # Do not async - not from a handler
 def send_rules(update, chat_id, from_pm=False, dest_chat=None):
     bot = dispatcher.bot
-    user = update.effective_user  # type: Optional[User]
+    user = update.effective_user
     reply_msg = update.message.reply_to_message
     dest_chat = dest_chat or user.id
     try:
@@ -32,15 +32,15 @@ def send_rules(update, chat_id, from_pm=False, dest_chat=None):
         if excp.message == "Chat not found" and from_pm:
             bot.send_message(
                 dest_chat,
-                "The rules shortcut for this chat hasn't been set properly! Ask admins to "
-                "fix this.\nMaybe they forgot the hyphen in ID",
+                "Đường dẫn nội quy của nhóm này chưa được thiết lập đúng! "
+                "Vui lòng liên hệ Quản trị viên để kiểm tra lại.",
             )
             return
         else:
             raise
 
     rules = sql.get_rules(chat_id)
-    text = f"The rules for *{escape_markdown(chat.title)}* are:\n\n{rules}"
+    text = f"Nội quy của nhóm *{escape_markdown(chat.title)}*:\n\n{rules}"
 
     if from_pm and rules:
         bot.send_message(
@@ -52,17 +52,16 @@ def send_rules(update, chat_id, from_pm=False, dest_chat=None):
     elif from_pm:
         bot.send_message(
             dest_chat,
-            "The group admins haven't set any rules for this chat yet. "
-            "This probably doesn't mean it's lawless though...!",
+            "Quản trị viên chưa thiết lập nội quy cho nhóm này.",
         )
     elif rules and reply_msg:
         reply_msg.reply_text(
-            "ᴄʟɪᴄᴋ ᴏɴ ᴛʜᴇ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ɢᴇᴛ ʀᴜʟᴇs.",
+            "Nhấn vào nút bên dưới để xem nội quy nhóm.",
             reply_markup=InlineKeyboardMarkup(
                 [
                     [
                         InlineKeyboardButton(
-                            text="• ʀᴜʟᴇs •",
+                            text="• Nội Quy •",
                             url=f"t.me/{bot.username}?start={chat_id}",
                         ),
                     ],
@@ -71,12 +70,12 @@ def send_rules(update, chat_id, from_pm=False, dest_chat=None):
         )
     elif rules:
         update.effective_message.reply_text(
-            "ᴄʟɪᴄᴋ ᴏɴ ᴛʜᴇ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ɢᴇᴛ ʀᴜʟᴇs.",
+            "Nhấn vào nút bên dưới để xem nội quy nhóm.",
             reply_markup=InlineKeyboardMarkup(
                 [
                     [
                         InlineKeyboardButton(
-                            text="• ʀᴜʟᴇs •",
+                            text="• Nội Quy •",
                             url=f"t.me/{bot.username}?start={chat_id}",
                         ),
                     ],
@@ -85,8 +84,7 @@ def send_rules(update, chat_id, from_pm=False, dest_chat=None):
         )
     else:
         update.effective_message.reply_text(
-            "The group admins haven't set any rules for this chat yet. "
-            "This probably doesn't mean it's lawless though...!",
+            "Quản trị viên chưa thiết lập nội quy cho nhóm này.",
         )
 
 
@@ -94,9 +92,9 @@ def send_rules(update, chat_id, from_pm=False, dest_chat=None):
 @user_admin
 def set_rules(update: Update, context: CallbackContext):
     chat_id = update.effective_chat.id
-    msg = update.effective_message  # type: Optional[Message]
+    msg = update.effective_message
     raw_text = msg.text
-    args = raw_text.split(None, 1)  # use python's maxsplit to separate cmd and args
+    args = raw_text.split(None, 1)
     txt = entities = None
     if len(args) == 2:
         txt = args[1]
@@ -105,7 +103,7 @@ def set_rules(update: Update, context: CallbackContext):
         txt = msg.reply_to_message.text
         entities = msg.reply_to_message.parse_entities()
     if txt:
-        offset = len(txt) - len(raw_text)  # set correct offset relative to command
+        offset = len(txt) - len(raw_text)
         markdown_rules = markdown_parser(
             txt,
             entities=entities,
@@ -113,9 +111,9 @@ def set_rules(update: Update, context: CallbackContext):
         )
 
         sql.set_rules(chat_id, markdown_rules)
-        update.effective_message.reply_text("Successfully set rules for this group.")
+        update.effective_message.reply_text("Đã thiết lập nội quy thành công cho nhóm.")
     else:
-        update.effective_message.reply_text("There's... no rules?")
+        update.effective_message.reply_text("Vui lòng nhập nội dung nội quy hoặc reply một tin nhắn.")
 
 
 @connection_status
@@ -123,15 +121,14 @@ def set_rules(update: Update, context: CallbackContext):
 def clear_rules(update: Update, context: CallbackContext):
     chat_id = update.effective_chat.id
     sql.set_rules(chat_id, "")
-    update.effective_message.reply_text("Successfully cleared rules!")
+    update.effective_message.reply_text("Đã xóa nội quy của nhóm thành công!")
 
 
 def __stats__():
-    return f"• {sql.num_chats()} groups have rules."
+    return f"• {sql.num_chats()} nhóm đã thiết lập nội quy."
 
 
 def __import_data__(chat_id, data):
-    # set chat rules
     rules = data.get("info", {}).get("rules", "")
     sql.set_rules(chat_id, rules)
 
@@ -141,18 +138,19 @@ def __migrate__(old_chat_id, new_chat_id):
 
 
 def __chat_settings__(chat_id, user_id):
-    return f"This chat has had it's rules set: `{bool(sql.get_rules(chat_id))}`"
+    return f"Nhóm này đã thiết lập nội quy: `{bool(sql.get_rules(chat_id))}`"
 
 
 __help__ = """
- ‣ `/rules`*:* get the rules for this chat.
- ‣ `/rules here`*:* get the rules for this chat but send it in the chat.
-*Admins only:*
- ‣ `/setrules <your rules here>`*:* set the rules for this chat.
- ‣ `/clearrules`*:* clear the rules for this chat.
+ ❍ `/rules`*:* Xem nội quy của nhóm (gửi qua tin nhắn riêng).
+ ❍ `/rules here`*:* Hiển thị nội quy trực tiếp ngay tại nhóm.
+
+*Chỉ dành cho Quản trị viên:*
+ ❍ `/setrules <nội dung nội quy>`*:* Thiết lập nội quy cho nhóm (có thể nhập trực tiếp hoặc reply tin nhắn).
+ ❍ `/clearrules`*:* Xóa nội quy hiện tại của nhóm.
 """
 
-__mod_name__ = "Rᴜʟᴇs"
+__mod_name__ = "Rules"
 
 GET_RULES_HANDLER = CommandHandler("rules", get_rules, run_async=True)
 SET_RULES_HANDLER = CommandHandler("setrules", set_rules, run_async=True)
