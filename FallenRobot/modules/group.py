@@ -34,7 +34,7 @@ from FallenRobot.modules.warns import warn
 
 
 # ==============================================================================
-# CƠ SỞ DỮ LIỆU & BỘ ĐỆM THEO DÕI ĐỔI TÊN / USERNAME
+# CƠ SỞ DỮ LIỆU POSTGRESQL (THEO DÕI LỊCH SỬ TÊN & USERNAME)
 # ==============================================================================
 class GroupUserHistory(BASE):
     __tablename__ = "group_user_name_history"
@@ -51,9 +51,7 @@ class GroupUserHistory(BASE):
 
 GroupUserHistory.__table__.create(checkfirst=True)
 
-_HISTORY_DB_LOCK = threading.RLock()
-_HISTORY_CACHE_LOCK = threading.Lock()
-# {user_id: (full_name, username)}
+HISTORY_DB_LOCK = threading.RLock()
 USER_HISTORY_CACHE: Dict[int, Tuple[str, str]] = {}
 MAX_HISTORY_CACHE_SIZE = 20000
 
@@ -65,7 +63,7 @@ def _get_username_or_mention(user) -> str:
 
 
 # ==============================================================================
-# 1. LỆNH /report (REPLY TIN NHẮN VI PHẠM)
+# 1. LỆNH /report (REPLY TIN NHẮN)
 # ==============================================================================
 def report_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
@@ -312,9 +310,9 @@ def set_member_tag(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 3. TỰ ĐỘNG THEO DÕI ĐỔI TÊN & ĐỔI USERNAME (CACHE RAM)
+# 3. THEO DÕI ĐỔI TÊN & USERNAME (DÙNG CACHE RAM)
 # ==============================================================================
-def track_name_history(update: Update, context: CallbackContext):
+def track_member_name_change(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
     message = update.effective_message
@@ -325,61 +323,60 @@ def track_name_history(update: Update, context: CallbackContext):
     current_name = user.full_name or user.first_name or str(user.id)
     current_username = user.username or ""
 
+    notices = []
     need_db_sync = False
-    with _HISTORY_CACHE_LOCK:
+
+    with HISTORY_DB_LOCK:
         cached = USER_HISTORY_CACHE.get(user.id)
-        if cached is None or cached[0] != current_name or cached[1] != current_username:
+        if cached is not None:
+            old_name, old_username = cached
+            if old_name != current_name or old_username != current_username:
+                need_db_sync = True
+        else:
             need_db_sync = True
 
-    if not need_db_sync:
-        return
-
-    notices = []
-    with _HISTORY_DB_LOCK:
-        for attempt in range(2):
-            try:
-                record = SESSION.query(GroupUserHistory).get(user.id)
-                if not record:
-                    record = GroupUserHistory(user.id, current_name, current_username)
-                    SESSION.add(record)
-                    SESSION.commit()
-                else:
-                    old_name = record.full_name or ""
-                    old_username = record.username or ""
-
-                    if old_name != current_name:
-                        notices.append(
-                            f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
-                        )
-                        record.full_name = current_name
-
-                    if old_username != current_username:
-                        if current_username:
-                            notices.append(
-                                f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
-                            )
-                        else:
-                            notices.append(
-                                f"{html.escape(current_name)} đã gỡ Username"
-                            )
-                        record.username = current_username
-
-                    if notices:
+        if need_db_sync:
+            for attempt in range(2):
+                try:
+                    record = SESSION.query(GroupUserHistory).get(user.id)
+                    if not record:
+                        record = GroupUserHistory(user.id, current_name, current_username)
+                        SESSION.add(record)
                         SESSION.commit()
+                    else:
+                        old_name = record.full_name or ""
+                        old_username = record.username or ""
 
-                with _HISTORY_CACHE_LOCK:
+                        if old_name != current_name:
+                            notices.append(
+                                f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
+                            )
+                            record.full_name = current_name
+
+                        if old_username != current_username:
+                            if current_username:
+                                notices.append(
+                                    f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
+                                )
+                            else:
+                                notices.append(
+                                    f"{html.escape(current_name)} đã gỡ Username"
+                                )
+                            record.username = current_username
+
+                        if notices:
+                            SESSION.commit()
+
                     if len(USER_HISTORY_CACHE) >= MAX_HISTORY_CACHE_SIZE:
                         USER_HISTORY_CACHE.clear()
                     USER_HISTORY_CACHE[user.id] = (current_name, current_username)
-                break
-            except (OperationalError, PendingRollbackError):
-                SESSION.rollback()
-                SESSION.remove()
-                notices.clear()
-                if attempt == 1:
                     break
-            finally:
-                SESSION.remove()
+                except (OperationalError, PendingRollbackError):
+                    SESSION.rollback()
+                    SESSION.remove()
+                    notices.clear()
+                finally:
+                    SESSION.remove()
 
     if notices and chat.type in ("group", "supergroup"):
         try:
@@ -411,13 +408,13 @@ REPORT_ACTION_CALLBACK = CallbackQueryHandler(
 SETTAG_HANDLER = CommandHandler(
     "settag", set_member_tag, filters=Filters.chat_type.groups, run_async=True
 )
-NAME_HISTORY_HANDLER = MessageHandler(
+NAME_TRACKER_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update,
-    track_name_history,
+    track_member_name_change,
     run_async=True,
 )
 
 dispatcher.add_handler(REPORT_HANDLER)
 dispatcher.add_handler(REPORT_ACTION_CALLBACK)
 dispatcher.add_handler(SETTAG_HANDLER)
-dispatcher.add_handler(NAME_HISTORY_HANDLER, 11)
+dispatcher.add_handler(NAME_TRACKER_HANDLER, 11)
