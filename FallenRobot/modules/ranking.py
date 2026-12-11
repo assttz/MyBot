@@ -261,7 +261,7 @@ def count_xp_activity(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# LỆNH ẨN /buffxp (CHỈ CHAT CREATOR SỬ DỤNG, BÁO KẾT QUẢ VÀO CHAT RIÊNG)
+# LỆNH ẨN /buffxp (CHỈ CHAT CREATOR SỬ DỤNG, CỘNG x * 100 XP, BÁO KẾT QUẢ QUA PM)
 # ==============================================================================
 def _send_pm_notice(context: CallbackContext, user_id: int, text: str) -> bool:
     try:
@@ -300,7 +300,8 @@ def buffxp_command(update: Update, context: CallbackContext):
             message.reply_text(
                 "Cú pháp trong chat riêng:\n"
                 "<code>/buffxp &lt;chat_id&gt; &lt;user_id&gt; &lt;x&gt;</code>\n"
-                "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/buffxp @username/id x</code> (hoặc reply tin nhắn).",
+                "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/buffxp @username/id x</code> (hoặc reply tin nhắn).\n"
+                "<i>(Số XP cộng thêm = x × 100)</i>",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -310,7 +311,10 @@ def buffxp_command(update: Update, context: CallbackContext):
             target_id = int(args[1])
             power_str = args[2]
         except ValueError:
-            message.reply_text("❌ <code>chat_id</code>, <code>user_id</code> và <code>x</code> phải là số nguyên.", parse_mode=ParseMode.HTML)
+            message.reply_text(
+                "❌ <code>chat_id</code>, <code>user_id</code> và <code>x</code> phải là số nguyên.",
+                parse_mode=ParseMode.HTML,
+            )
             return
 
         try:
@@ -355,7 +359,7 @@ def buffxp_command(update: Update, context: CallbackContext):
                 notify_user_id,
                 "⚠️ Sai cú pháp <code>/buffxp</code>!\n"
                 "• Trong nhóm: <code>/buffxp @username_hoặc_id x</code> (hoặc reply tin nhắn + <code>/buffxp x</code>)\n"
-                "• Số XP cộng thêm = <code>x^100</code>.",
+                "• Số XP cộng thêm = <code>x × 100</code>.",
             )
             return
     else:
@@ -363,17 +367,17 @@ def buffxp_command(update: Update, context: CallbackContext):
 
     try:
         x_val = int(power_str.strip().split()[0])
-        if x_val <= 0 or x_val > 1000000:
+        if x_val <= 0:
             raise ValueError
     except ValueError:
         _send_pm_notice(
             context,
             notify_user_id,
-            "❌ Giá trị <code>x</code> phải là số nguyên dương hợp lệ (từ <code>1</code> đến <code>1.000.000</code>).",
+            "❌ Giá trị <code>x</code> phải là số nguyên dương lớn hơn <code>0</code>.",
         )
         return
 
-    added_xp = x_val ** 100
+    added_xp = x_val * 100
     key = (str(target_chat_id), target_id)
 
     with BUFFER_LOCK:
@@ -447,7 +451,8 @@ def buffxp_command(update: Update, context: CallbackContext):
         f"⚡ <b>BUFF XP THÀNH CÔNG</b>\n"
         f"• Nhóm: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
         f"• Thành viên: {target_mention} (<code>{target_id}</code>)\n"
-        f"• Đã cộng: <b>{x_val}^100</b> (<code>{format_big_number(added_xp)}</code> XP)\n"
+        f"• Đã cộng: <b>{x_val:,} × 100</b> = <code>{format_big_number(added_xp)}</code> XP\n"
+        f"• Tổng XP hiện tại: <code>{format_big_number(new_total_xp)}</code> XP\n"
         f"• Cảnh giới mới: <b>Level {new_level} — {new_realm}</b>"
     )
 
