@@ -52,8 +52,26 @@ class GroupUserHistory(BASE):
 GroupUserHistory.__table__.create(checkfirst=True)
 
 HISTORY_DB_LOCK = threading.RLock()
-USER_HISTORY_CACHE: Dict[int, Tuple[str, str]] = {}
+# {user_id: (full_name, username, cached_timestamp)}
+USER_HISTORY_CACHE: Dict[int, Tuple[str, str, float]] = {}
+USER_HISTORY_TTL = 900.0  # 15 phút
 MAX_HISTORY_CACHE_SIZE = 20000
+
+
+def _prune_history_cache(now: float):
+    """Chỉ xóa các mục cache lịch sử tên đã quá hạn 15 phút; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
+    expired = [
+        uid
+        for uid, (_, _, ts) in USER_HISTORY_CACHE.items()
+        if (now - ts) >= USER_HISTORY_TTL
+    ]
+    for uid in expired:
+        USER_HISTORY_CACHE.pop(uid, None)
+
+    if len(USER_HISTORY_CACHE) >= MAX_HISTORY_CACHE_SIZE:
+        drop_count = max(1, len(USER_HISTORY_CACHE) // 5)
+        for uid in list(USER_HISTORY_CACHE.keys())[:drop_count]:
+            USER_HISTORY_CACHE.pop(uid, None)
 
 
 def _get_username_or_mention(user) -> str:
@@ -310,7 +328,7 @@ def set_member_tag(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 3. THEO DÕI ĐỔI TÊN & USERNAME (DÙNG CACHE RAM)
+# 3. THEO DÕI ĐỔI TÊN & USERNAME (DÙNG CACHE RAM THEO TTL)
 # ==============================================================================
 def track_member_name_change(update: Update, context: CallbackContext):
     chat = update.effective_chat
@@ -325,12 +343,17 @@ def track_member_name_change(update: Update, context: CallbackContext):
 
     notices = []
     need_db_sync = False
+    now = time.time()
 
     with HISTORY_DB_LOCK:
         cached = USER_HISTORY_CACHE.get(user.id)
         if cached is not None:
-            old_name, old_username = cached
-            if old_name != current_name or old_username != current_username:
+            old_name, old_username, cached_ts = cached
+            if (
+                old_name != current_name
+                or old_username != current_username
+                or (now - cached_ts) >= USER_HISTORY_TTL
+            ):
                 need_db_sync = True
         else:
             need_db_sync = True
@@ -368,8 +391,9 @@ def track_member_name_change(update: Update, context: CallbackContext):
                             SESSION.commit()
 
                     if len(USER_HISTORY_CACHE) >= MAX_HISTORY_CACHE_SIZE:
-                        USER_HISTORY_CACHE.clear()
-                    USER_HISTORY_CACHE[user.id] = (current_name, current_username)
+                        _prune_history_cache(now)
+                    USER_HISTORY_CACHE.pop(user.id, None)
+                    USER_HISTORY_CACHE[user.id] = (current_name, current_username, now)
                     break
                 except (OperationalError, PendingRollbackError):
                     SESSION.rollback()
