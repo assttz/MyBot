@@ -69,15 +69,17 @@ SYSTEM_PROMPT = (
 
 # Chỉ lưu lịch sử 18 tin nhắn gần nhất giữa người dùng và [From Thư] cho từng chat_id
 MAX_HISTORY_MESSAGES = 18
+MAX_TRACKED_CHATS = 1000
 CHAT_HISTORIES: Dict[int, Deque[dict]] = {}
 HISTORY_LOCK = threading.RLock()
 
-# Chống spam gọi AI: tối đa 1 lượt / 6 giây / người và 12 lượt / phút / nhóm
+# Chống spam gọi AI: tối đa 1 lượt / 6 giây / người và 12 lượt / phút / nhóm (dọn dẹp theo TTL)
 _AI_RATE_LOCK = threading.Lock()
 AI_USER_LAST_CALL: Dict[Tuple[int, int], float] = {}
 AI_CHAT_CALL_TIMESTAMPS: Dict[int, Deque[float]] = {}
 AI_USER_COOLDOWN_SEC = 6.0
 AI_CHAT_MAX_PER_MIN = 12
+MAX_AI_USER_CACHE = 10000
 
 # Bộ đếm luân phiên cho key chính và key phụ
 TURN_LOCK = threading.Lock()
@@ -86,6 +88,32 @@ BACKUP_TURN_COUNTER = 0
 
 USING_BACKUP_MODE = False
 LAST_ADMIN_NOTIFY_TS = 0.0
+
+
+def _prune_ai_user_calls(now: float):
+    """Chỉ xóa các mục hồi chiêu AI đã quá hạn 6 giây; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
+    expired = [
+        k for k, ts in AI_USER_LAST_CALL.items() if (now - ts) >= AI_USER_COOLDOWN_SEC
+    ]
+    for k in expired:
+        AI_USER_LAST_CALL.pop(k, None)
+
+    if len(AI_USER_LAST_CALL) >= MAX_AI_USER_CACHE:
+        drop_count = max(1, len(AI_USER_LAST_CALL) // 5)
+        for k in list(AI_USER_LAST_CALL.keys())[:drop_count]:
+            AI_USER_LAST_CALL.pop(k, None)
+
+
+def _prune_ai_chat_queues(now: float):
+    """Dọn dẹp hàng đợi timestamp của các nhóm không còn hoạt động trong 60 giây gần nhất."""
+    empty_chats = []
+    for cid, dq in AI_CHAT_CALL_TIMESTAMPS.items():
+        while dq and (now - dq[0]) > 60.0:
+            dq.popleft()
+        if not dq:
+            empty_chats.append(cid)
+    for cid in empty_chats:
+        AI_CHAT_CALL_TIMESTAMPS.pop(cid, None)
 
 
 def _check_ai_rate_limit(chat_id: int, user_id: int) -> bool:
@@ -100,6 +128,8 @@ def _check_ai_rate_limit(chat_id: int, user_id: int) -> bool:
 
         dq = AI_CHAT_CALL_TIMESTAMPS.get(chat_id)
         if dq is None:
+            if len(AI_CHAT_CALL_TIMESTAMPS) >= MAX_TRACKED_CHATS:
+                _prune_ai_chat_queues(now)
             dq = deque()
             AI_CHAT_CALL_TIMESTAMPS[chat_id] = dq
 
@@ -109,9 +139,10 @@ def _check_ai_rate_limit(chat_id: int, user_id: int) -> bool:
         if len(dq) >= AI_CHAT_MAX_PER_MIN:
             return False
 
-        if len(AI_USER_LAST_CALL) > 10000:
-            AI_USER_LAST_CALL.clear()
+        if len(AI_USER_LAST_CALL) >= MAX_AI_USER_CACHE:
+            _prune_ai_user_calls(now)
 
+        AI_USER_LAST_CALL.pop(user_key, None)
         AI_USER_LAST_CALL[user_key] = now
         dq.append(now)
         return True
@@ -142,6 +173,9 @@ def _format_thu_reply(raw_text: str) -> str:
 def _get_history(chat_id: int) -> List[dict]:
     with HISTORY_LOCK:
         if chat_id not in CHAT_HISTORIES:
+            if len(CHAT_HISTORIES) >= MAX_TRACKED_CHATS:
+                oldest_chat = next(iter(CHAT_HISTORIES))
+                CHAT_HISTORIES.pop(oldest_chat, None)
             CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
         valid_history = []
         for item in CHAT_HISTORIES[chat_id]:
@@ -164,6 +198,9 @@ def _append_history(chat_id: int, role: str, content: str):
 
     with HISTORY_LOCK:
         if chat_id not in CHAT_HISTORIES:
+            if len(CHAT_HISTORIES) >= MAX_TRACKED_CHATS:
+                oldest_chat = next(iter(CHAT_HISTORIES))
+                CHAT_HISTORIES.pop(oldest_chat, None)
             CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
         CHAT_HISTORIES[chat_id].append({"role": role, "content": content})
 
