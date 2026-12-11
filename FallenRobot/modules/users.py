@@ -19,17 +19,46 @@ if int(OWNER_ID) not in DEV_USERS:
     DEV_USERS.append(int(OWNER_ID))
 
 # ==============================================================================
-# BỘ ĐỆM RAM TỐI ƯU HÓA API & DATABASE CHO USERS / CHATS
+# BỘ ĐỆM RAM TỐI ƯU HÓA API & DATABASE CHO USERS / CHATS (DỌN DẸP THEO TTL)
 # ==============================================================================
 _USERS_CACHE_LOCK = threading.Lock()
 # {chat_id: last_checked_timestamp} - Chỉ kiểm tra quyền gửi tin của bot mỗi 5 phút/nhóm
 CHAT_CHECKER_CACHE: Dict[int, float] = {}
 CHAT_CHECKER_TTL = 300.0
+MAX_CHAT_CHECKER_CACHE = 2000
 
 # {(user_id, chat_id): (username, chat_title, timestamp)} - Tránh ghi DB trùng lặp liên tục
 USER_LOG_CACHE: Dict[Tuple[int, int], Tuple[str, str, float]] = {}
 USER_LOG_TTL = 600.0
 MAX_USER_LOG_CACHE = 25000
+
+
+def _prune_user_log_cache(now: float):
+    """Chỉ xóa các mục cache người dùng đã quá hạn 10 phút; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
+    expired = [
+        k for k, (_, _, ts) in USER_LOG_CACHE.items() if (now - ts) >= USER_LOG_TTL
+    ]
+    for k in expired:
+        USER_LOG_CACHE.pop(k, None)
+
+    if len(USER_LOG_CACHE) >= MAX_USER_LOG_CACHE:
+        drop_count = max(1, len(USER_LOG_CACHE) // 5)
+        for k in list(USER_LOG_CACHE.keys())[:drop_count]:
+            USER_LOG_CACHE.pop(k, None)
+
+
+def _prune_chat_checker_cache(now: float):
+    """Chỉ xóa các mục cache kiểm tra nhóm đã quá hạn 5 phút; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
+    expired = [
+        cid for cid, ts in CHAT_CHECKER_CACHE.items() if (now - ts) >= CHAT_CHECKER_TTL
+    ]
+    for cid in expired:
+        CHAT_CHECKER_CACHE.pop(cid, None)
+
+    if len(CHAT_CHECKER_CACHE) >= MAX_CHAT_CHECKER_CACHE:
+        drop_count = max(1, len(CHAT_CHECKER_CACHE) // 5)
+        for cid in list(CHAT_CHECKER_CACHE.keys())[:drop_count]:
+            CHAT_CHECKER_CACHE.pop(cid, None)
 
 
 def get_user_id(username):
@@ -128,7 +157,8 @@ def _should_log_user(user_id: int, chat_id: int, username: str, chat_title: str)
         if cached and cached[0] == uname and cached[1] == ctitle and (now - cached[2]) < USER_LOG_TTL:
             return False
         if len(USER_LOG_CACHE) >= MAX_USER_LOG_CACHE:
-            USER_LOG_CACHE.clear()
+            _prune_user_log_cache(now)
+        USER_LOG_CACHE.pop(key, None)
         USER_LOG_CACHE[key] = (uname, ctitle, now)
         return True
 
@@ -192,6 +222,9 @@ def chat_checker(update: Update, context: CallbackContext):
         last_checked = CHAT_CHECKER_CACHE.get(chat.id, 0.0)
         if (now - last_checked) < CHAT_CHECKER_TTL:
             return
+        if len(CHAT_CHECKER_CACHE) >= MAX_CHAT_CHECKER_CACHE:
+            _prune_chat_checker_cache(now)
+        CHAT_CHECKER_CACHE.pop(chat.id, None)
         CHAT_CHECKER_CACHE[chat.id] = now
 
     try:
