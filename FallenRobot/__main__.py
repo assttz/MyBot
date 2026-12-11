@@ -164,7 +164,16 @@ CUSTOM_MOD_NAMES = {
 
 if not IMPORTED:
     for module_name in ALL_MODULES:
-        imported_module = importlib.import_module("FallenRobot.modules." + module_name)
+        try:
+            imported_module = importlib.import_module("FallenRobot.modules." + module_name)
+        except ModuleNotFoundError as err:
+            if err.name in ("telethon", "pyrogram"):
+                LOGGER.warning(
+                    f"Bỏ qua module '{module_name}' do sử dụng thư viện đã tắt ({err.name})."
+                )
+                continue
+            raise
+
         if not hasattr(imported_module, "__mod_name__"):
             imported_module.__mod_name__ = imported_module.__name__
 
