@@ -64,11 +64,29 @@ BUFFER_LOCK = threading.Lock()
 XP_WRITE_BUFFER: Dict[Tuple[str, int], List[int]] = {}
 XP_FLUSH_INTERVAL_SECONDS = 30
 
-# Chống spam /rank: hồi chiêu 30s + tối đa 2 luồng vẽ ảnh PIL cùng lúc
+# ==============================================================================
+# CHỐNG SPAM /rank (COOLDOWN 30s DỌN DẸP THEO TTL + GIỚI HẠN 2 LUỒNG VẼ ẢNH)
+# ==============================================================================
 _RANK_COOLDOWN_LOCK = threading.Lock()
 RANK_USER_COOLDOWN: Dict[Tuple[int, int], float] = {}
 RANK_COOLDOWN_SECONDS = 30.0
+MAX_RANK_COOLDOWN_ENTRIES = 10000
 _RANK_RENDER_SEMAPHORE = threading.Semaphore(2)
+
+
+def _prune_rank_cooldown(now: float):
+    """Chỉ xóa các mục hồi chiêu đã hết hạn 30s; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
+    expired_keys = [
+        k for k, ts in RANK_USER_COOLDOWN.items() if (now - ts) >= RANK_COOLDOWN_SECONDS
+    ]
+    for k in expired_keys:
+        RANK_USER_COOLDOWN.pop(k, None)
+
+    if len(RANK_USER_COOLDOWN) >= MAX_RANK_COOLDOWN_ENTRIES:
+        drop_count = max(1, len(RANK_USER_COOLDOWN) // 5)
+        for k in list(RANK_USER_COOLDOWN.keys())[:drop_count]:
+            RANK_USER_COOLDOWN.pop(k, None)
+
 
 CULTIVATION_REALMS = [
     "Phàm Nhân",       # Lv 1 - 10
@@ -853,8 +871,9 @@ def rank_command(update: Update, context: CallbackContext):
                         context=(chat.id, warn_msg.message_id),
                     )
                 return
-            if len(RANK_USER_COOLDOWN) > 10000:
-                RANK_USER_COOLDOWN.clear()
+            if len(RANK_USER_COOLDOWN) >= MAX_RANK_COOLDOWN_ENTRIES:
+                _prune_rank_cooldown(now)
+            RANK_USER_COOLDOWN.pop(cd_key, None)
             RANK_USER_COOLDOWN[cd_key] = now
 
     total_xp = 0
@@ -989,7 +1008,6 @@ def top_rank_command(update: Update, context: CallbackContext):
         message.reply_text("Lệnh /top chỉ sử dụng được trong nhóm chat!")
         return
 
-    # Đồng bộ nhẹ buffer hiện tại của nhóm này để bảng xếp hạng chính xác
     flush_xp_buffer_to_db()
 
     with RANK_DB_LOCK:
