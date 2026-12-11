@@ -25,7 +25,7 @@ from FallenRobot.modules.sql.approve_sql import is_approved
 
 
 # ==============================================================================
-# CƠ SỞ DỮ LIỆU POSTGRESQL & BỘ ĐỆM BATCHING XP TRÊN RAM
+# CƠ SỞ DỮ LIỆU POSTGRESQL CHO HỆ THỐNG TU TIÊN (XP & CẤP ĐỘ)
 # ==============================================================================
 class GroupUserRank(BASE):
     __tablename__ = "group_user_ranks"
@@ -55,13 +55,16 @@ finally:
     SESSION.remove()
 
 RANK_DB_LOCK = threading.RLock()
-BUFFER_LOCK = threading.Lock()
-# {(chat_id_str, user_id): [xp_delta, msg_delta]}
-XP_WRITE_BUFFER: Dict[Tuple[str, int], List[int]] = {}
 XP_PER_MSG = 15
+
+# ==============================================================================
+# BỘ ĐỆM TỐI ƯU HÓA DATABASE (BATCHING XP TRÊN RAM - GHI DB MỖI 30 GIÂY)
+# ==============================================================================
+BUFFER_LOCK = threading.Lock()
+XP_WRITE_BUFFER: Dict[Tuple[str, int], List[int]] = {}
 XP_FLUSH_INTERVAL_SECONDS = 30
 
-# Chống spam /rank: hồi chiêu 30s & tối đa 2 luồng vẽ ảnh PIL cùng lúc
+# Chống spam /rank: hồi chiêu 30s + tối đa 2 luồng vẽ ảnh PIL cùng lúc
 _RANK_COOLDOWN_LOCK = threading.Lock()
 RANK_USER_COOLDOWN: Dict[Tuple[int, int], float] = {}
 RANK_COOLDOWN_SECONDS = 30.0
@@ -91,7 +94,7 @@ CULTIVATION_REALMS = [
 
 
 def flush_xp_buffer_to_db():
-    """Ghi toàn bộ XP & số tin nhắn tích lũy trên RAM xuống PostgreSQL trong 1 giao dịch."""
+    """Ghi toàn bộ XP & số tin nhắn đang tích lũy trong RAM xuống PostgreSQL trong 1 giao dịch duy nhất."""
     with BUFFER_LOCK:
         if not XP_WRITE_BUFFER:
             return
@@ -147,7 +150,7 @@ atexit.register(flush_xp_buffer_to_db)
 
 
 def xp_required_for_level(n: int) -> int:
-    """XP(n) = 100 + 20*(n - 1) + 5*(n - 1)^2"""
+    """Công thức XP cần để vượt qua cấp n: XP(n) = 100 + 20*(n - 1) + 5*(n - 1)^2"""
     n = max(1, int(n))
     return 100 + 20 * (n - 1) + 5 * ((n - 1) ** 2)
 
@@ -200,10 +203,18 @@ def _is_chat_creator(chat, user_id: int) -> bool:
         return False
 
 
+def _delete_msg_job(context: CallbackContext):
+    chat_id, msg_id = context.job.context
+    try:
+        context.bot.delete_message(chat_id=chat_id, message_id=msg_id)
+    except BadRequest:
+        pass
+
+
 # ==============================================================================
-# CỘNG XP KHI THÀNH VIÊN NHẮN TIN TRONG NHÓM
+# CỘNG XP TƯƠNG TÁC QUA BỘ ĐỆM RAM
 # ==============================================================================
-def track_member_xp(update: Update, context: CallbackContext):
+def count_xp_activity(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
 
@@ -303,14 +314,14 @@ def buffxp_command(update: Update, context: CallbackContext):
 
     message.reply_text(
         f"⚡ Đã buff <b>{x_val}^100</b> (<code>{format_big_number(added_xp)}</code> XP) cho {target_mention}!\n"
-        f"• Cấp độ hiện tại: <b>Level {new_level} — {new_realm}</b>",
+        f"• Cảnh giới hiện tại: <b>Level {new_level} — {new_realm}</b>",
         parse_mode=ParseMode.HTML,
         skip_cleanup=True,
     )
 
 
 # ==============================================================================
-# VẼ THẺ CẤP ĐỘ ANIME XANH TÍM (CACHE RAM + FULL TIẾNG VIỆT) & LỆNH /rank
+# VẼ THẺ CẤP ĐỘ TU TIÊN (CACHE RAM + FULL TIẾNG VIỆT) & LỆNH /rank, /top
 # ==============================================================================
 FONT_CACHE_DIR = os.path.join("FallenRobot", "resources", "fonts")
 FONT_URLS = {
@@ -810,14 +821,6 @@ def generate_anime_rank_card(
     return bio
 
 
-def _delete_rank_msg_job(context: CallbackContext):
-    chat_id, msg_id = context.job.context
-    try:
-        context.bot.delete_message(chat_id=chat_id, message_id=msg_id)
-    except BadRequest:
-        pass
-
-
 def rank_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
@@ -839,13 +842,13 @@ def rank_command(update: Update, context: CallbackContext):
             if elapsed < RANK_COOLDOWN_SECONDS:
                 wait_sec = int(RANK_COOLDOWN_SECONDS - elapsed) + 1
                 warn_msg = message.reply_text(
-                    f"⏳ Vui lòng đợi <b>{wait_sec} giây</b> nữa mới có thể xem lại thẻ cấp độ!",
+                    f"⏳ Vui lòng đợi <b>{wait_sec} giây</b> nữa mới có thể xem lại thẻ tu vi!",
                     parse_mode=ParseMode.HTML,
                     skip_cleanup=True,
                 )
                 if context.job_queue:
                     context.job_queue.run_once(
-                        _delete_rank_msg_job,
+                        _delete_msg_job,
                         when=5,
                         context=(chat.id, warn_msg.message_id),
                     )
@@ -945,7 +948,7 @@ def rank_command(update: Update, context: CallbackContext):
     user_link = mention_html(target_id, html.escape(display_name))
     if is_creator:
         caption = (
-            f"🎖 <b>THẺ CẤP ĐỘ THÀNH VIÊN</b>\n"
+            f"🎖 <b>THẺ CẤP ĐỘ TU TIÊN</b>\n"
             f"👤 {user_link} — Level ♾️ — <b>Tiên Đế</b> 👑 (Hạng #1)\n"
             f"✨ XP: <b>♾️ / ♾️ xp</b> ({msg_count:,} tin)\n"
             f"🔓 Quyền: {perm_text}\n\n"
@@ -953,7 +956,7 @@ def rank_command(update: Update, context: CallbackContext):
         )
     else:
         caption = (
-            f"🎖 <b>THẺ CẤP ĐỘ THÀNH VIÊN</b>\n"
+            f"🎖 <b>THẺ CẤP ĐỘ TU TIÊN</b>\n"
             f"👤 {user_link} — Level {level} — <b>{realm_title}</b> 👑 (Hạng #{rank_pos})\n"
             f"✨ XP: <b>{format_big_number(cur_xp)} / {format_big_number(req_xp)} xp</b> "
             f"({msg_count:,} tin • còn <b>{rem_msgs:,}</b> tin lên Lv.{level + 1})\n"
@@ -970,15 +973,96 @@ def rank_command(update: Update, context: CallbackContext):
         skip_cleanup=True,
     )
 
-    context.job_queue.run_once(
-        _delete_rank_msg_job,
-        when=15,
-        context=(chat.id, sent.message_id),
+    if context.job_queue:
+        context.job_queue.run_once(
+            _delete_msg_job,
+            when=15,
+            context=(chat.id, sent.message_id),
+        )
+
+
+def top_rank_command(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    message = update.effective_message
+
+    if chat.type == "private":
+        message.reply_text("Lệnh /top chỉ sử dụng được trong nhóm chat!")
+        return
+
+    # Đồng bộ nhẹ buffer hiện tại của nhóm này để bảng xếp hạng chính xác
+    flush_xp_buffer_to_db()
+
+    with RANK_DB_LOCK:
+        try:
+            top_rows = (
+                SESSION.query(GroupUserRank)
+                .filter(GroupUserRank.chat_id == str(chat.id))
+                .order_by(GroupUserRank.xp.desc())
+                .limit(10)
+                .all()
+            )
+        except (OperationalError, PendingRollbackError):
+            SESSION.rollback()
+            message.reply_text("Lỗi kết nối cơ sở dữ liệu, vui lòng thử lại sau!")
+            return
+        finally:
+            SESSION.remove()
+
+    if not top_rows:
+        message.reply_text("Chưa có dữ liệu tu luyện nào trong nhóm này!")
+        return
+
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [f"🏆 <b>BẢNG XẾP HẠNG TU TIÊN — {html.escape(chat.title or '')}</b>\n"]
+
+    for idx, row in enumerate(top_rows, start=1):
+        uid = int(row.user_id)
+        xp_val = int(row.xp or 0)
+        is_creator = _is_chat_creator(chat, uid)
+
+        try:
+            member = chat.get_member(uid)
+            u_name = member.user.full_name or member.user.first_name or str(uid)
+        except Exception:
+            u_name = str(uid)
+
+        prefix = medals[idx - 1] if idx <= 3 else f"<b>#{idx}</b>"
+        user_tag = mention_html(uid, html.escape(u_name))
+
+        if is_creator:
+            lines.append(f"{prefix} {user_tag} — Level ♾️ (<b>Tiên Đế</b> 👑)")
+        else:
+            lvl, _, _, _ = get_level_info(xp_val)
+            realm = get_cultivation_realm(lvl)
+            lines.append(
+                f"{prefix} {user_tag} — Lv.{lvl} (<b>{realm}</b>) • <code>{format_big_number(xp_val)} XP</code>"
+            )
+
+    lines.append("\n⏱ <i>Bảng xếp hạng tự xóa sau 25 giây.</i>")
+    sent = message.reply_text(
+        "\n".join(lines),
+        parse_mode=ParseMode.HTML,
+        skip_cleanup=True,
     )
+
+    if context.job_queue:
+        context.job_queue.run_once(
+            _delete_msg_job,
+            when=25,
+            context=(chat.id, sent.message_id),
+        )
 
 
 __help__ = """
- ❍ /rank*:* Xem thẻ cấp độ, cảnh giới tu luyện, điểm XP và thứ hạng tương tác của bản thân trong nhóm (tự xóa sau 15 giây).
+*Hệ thống Tu Tiên & Bảng xếp hạng tương tác trong nhóm:*
+
+ ❍ /rank*:* Xem thẻ cấp độ, cảnh giới tu luyện, điểm XP và thứ hạng hiện tại của bạn (tự xóa sau 15 giây).
+ ❍ /top*:* Xem Top 10 thành viên có cảnh giới tu luyện cao nhất trong nhóm (tự xóa sau 25 giây).
+
+*Cơ chế tu luyện:*
+ • Mỗi tin nhắn hợp lệ trong nhóm nhận được *15 XP*.
+ • Lượng XP cần để đột phá cấp $n$: `100 + 20×(n-1) + 5×(n-1)²`.
+ • Mỗi 10 cấp độ sẽ bước sang một cảnh giới mới từ *Phàm Nhân* đến *Tiên Đế*.
 """
 
 __mod_name__ = "Tu Tiên"
@@ -986,16 +1070,20 @@ __mod_name__ = "Tu Tiên"
 RANK_HANDLER = CommandHandler(
     "rank", rank_command, filters=Filters.chat_type.groups, run_async=True
 )
+TOP_RANK_HANDLER = CommandHandler(
+    ["top", "bxh"], top_rank_command, filters=Filters.chat_type.groups, run_async=True
+)
 BUFFXP_HANDLER = CommandHandler(
     "buffxp", buffxp_command, filters=Filters.chat_type.groups, run_async=True
 )
 XP_TRACKER_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update,
-    track_member_xp,
+    count_xp_activity,
     run_async=True,
 )
 
 dispatcher.add_handler(RANK_HANDLER)
+dispatcher.add_handler(TOP_RANK_HANDLER)
 dispatcher.add_handler(BUFFXP_HANDLER)
 dispatcher.add_handler(XP_TRACKER_HANDLER, 12)
 
