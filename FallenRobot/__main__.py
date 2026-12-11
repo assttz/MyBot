@@ -101,7 +101,7 @@ DATA_EXPORT = []
 CHAT_SETTINGS = {}
 USER_SETTINGS = {}
 
-# Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh (lệnh vẫn chạy bình thường)
+# Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh
 HIDDEN_HELP = [
     "blacklist_stickers",
     "cleaner",
@@ -147,11 +147,13 @@ CUSTOM_MOD_NAMES = {
     "connection": "Connect",
     "disable": "Disable",
     "cust_filters": "Filters",
+    "giveaway": "Giveaway",
     "group": "Group",
     "locks": "Locks",
     "muting": "Mute",
     "notes": "Ghi Chú",
     "purge": "Del",
+    "ranking": "Tu Tiên",
     "rules": "Rules",
     "tagall": "Tag All",
     "warns": "Warns",
