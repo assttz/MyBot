@@ -103,6 +103,7 @@ USER_SETTINGS = {}
 
 # Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh
 HIDDEN_HELP = [
+    "alive",
     "blacklist_stickers",
     "cleaner",
     "currency_converter",
@@ -110,6 +111,7 @@ HIDDEN_HELP = [
     "backups",
     "dev",
     "disasters",
+    "eval",
     "fonts",
     "fun",
     "get_common_chats",
@@ -465,9 +467,7 @@ def Source_about_callback(update: Update, context: CallbackContext):
  Đây là {BOT_NAME},
 một bot quản lý nhóm Telegram mã nguồn mở.*
 
-Được viết bằng Python với sự hỗ trợ của : [Telethon](https://github.com/LonamiWebs/Telethon)
-[Pyrogram](https://github.com/pyrogram/pyrogram)
-[Python-Telegram-Bot](https://github.com/python-telegram-bot/python-telegram-bot)
+Được viết bằng Python với sự hỗ trợ của : [Python-Telegram-Bot](https://github.com/python-telegram-bot/python-telegram-bot)
 và sử dụng cơ sở dữ liệu [SQLAlchemy](https://www.sqlalchemy.org) cùng [MongoDB](https://cloud.mongodb.com).
 
 
@@ -744,7 +744,18 @@ def track_admin_commands(update: Update, context: CallbackContext):
                 pass
 
     if len(ADMIN_LAST_CMD) >= MAX_ADMIN_CMD_ENTRIES:
-        ADMIN_LAST_CMD.clear()
+        expired_cmds = [
+            k
+            for k, (_, ts) in ADMIN_LAST_CMD.items()
+            if (now - ts) > ADMIN_CMD_WINDOW_SECONDS
+        ]
+        for k in expired_cmds:
+            ADMIN_LAST_CMD.pop(k, None)
+        if len(ADMIN_LAST_CMD) >= MAX_ADMIN_CMD_ENTRIES:
+            for k in list(ADMIN_LAST_CMD.keys())[: len(ADMIN_LAST_CMD) // 5]:
+                ADMIN_LAST_CMD.pop(k, None)
+
+    ADMIN_LAST_CMD.pop(key, None)
     ADMIN_LAST_CMD[key] = (msg.message_id, now)
 
 
@@ -784,7 +795,9 @@ def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
                 except Exception:
                     pass
             if len(LAST_BOT_MSG) >= 5000:
-                LAST_BOT_MSG.clear()
+                for cid in list(LAST_BOT_MSG.keys())[:1000]:
+                    LAST_BOT_MSG.pop(cid, None)
+            LAST_BOT_MSG.pop(chat_id, None)
             LAST_BOT_MSG[chat_id] = sent_msg.message_id
     except Exception:
         pass
