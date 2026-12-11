@@ -1,3 +1,4 @@
+import atexit
 import datetime
 import html
 import json
@@ -5,7 +6,7 @@ import random
 import re
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import pytz
 from sqlalchemy import BigInteger, Boolean, Column, Integer, String, Text
@@ -69,6 +70,8 @@ GroupGiveaway.__table__.create(checkfirst=True)
 
 ACTIVE_GIVEAWAYS: Dict[str, dict] = {}
 FINISHED_GIVEAWAYS: Dict[int, dict] = {}
+DIRTY_GIVEAWAYS: Set[str] = set()
+GA_FLUSH_INTERVAL_SECONDS = 10
 
 
 def _row_to_dict(row: GroupGiveaway) -> dict:
@@ -131,6 +134,28 @@ def _save_giveaway_db(ga: dict, is_active: bool = True):
                 break
             finally:
                 SESSION.remove()
+
+
+def flush_dirty_giveaways():
+    """Đồng bộ các Giveaway vừa có người tham gia mới xuống PostgreSQL theo lô."""
+    with GA_LOCK:
+        if not DIRTY_GIVEAWAYS:
+            return
+        dirty_ids = list(DIRTY_GIVEAWAYS)
+        DIRTY_GIVEAWAYS.clear()
+
+    for gid in dirty_ids:
+        with GA_LOCK:
+            ga = ACTIVE_GIVEAWAYS.get(gid)
+        if ga:
+            _save_giveaway_db(ga, is_active=True)
+
+
+def _ga_flush_job(context: CallbackContext):
+    flush_dirty_giveaways()
+
+
+atexit.register(flush_dirty_giveaways)
 
 
 # ==============================================================================
@@ -249,6 +274,7 @@ def format_user_tag(user_info: dict) -> str:
 # ==============================================================================
 def finish_giveaway(bot, ga_id: str, is_reroll: bool = False):
     with GA_LOCK:
+        DIRTY_GIVEAWAYS.discard(ga_id)
         ga = ACTIVE_GIVEAWAYS.pop(ga_id, None)
     if not ga:
         return
@@ -528,8 +554,8 @@ def giveaway_join_callback(update: Update, context: CallbackContext):
             "username": user.username,
             "name": user.full_name or user.first_name or str(user.id),
         }
+        DIRTY_GIVEAWAYS.add(ga_id)
 
-    _save_giveaway_db(ga, is_active=True)
     query.answer("🎉 Đăng ký tham gia Giveaway thành công!")
 
     try:
@@ -593,6 +619,7 @@ def cancel_giveaway(update: Update, context: CallbackContext):
 
     for gid in chat_gas:
         with GA_LOCK:
+            DIRTY_GIVEAWAYS.discard(gid)
             ga = ACTIVE_GIVEAWAYS.pop(gid, None)
         for job in context.job_queue.get_jobs_by_name(f"ga_{gid}"):
             job.schedule_removal()
@@ -729,7 +756,6 @@ def reroll_giveaway(update: Update, context: CallbackContext):
 
     last_ga = FINISHED_GIVEAWAYS.get(target_chat_id)
     if not last_ga:
-        # Thử tìm Giveaway đã kết thúc gần nhất trong DB nếu server vừa restart
         with GA_LOCK:
             try:
                 row = (
@@ -790,5 +816,13 @@ dispatcher.add_handler(CANCEL_GA_HANDLER)
 dispatcher.add_handler(GANOW_HANDLER)
 dispatcher.add_handler(LIST_GA_HANDLER)
 dispatcher.add_handler(REROLL_GA_HANDLER)
+
+if updater and updater.job_queue:
+    updater.job_queue.run_repeating(
+        _ga_flush_job,
+        interval=GA_FLUSH_INTERVAL_SECONDS,
+        first=GA_FLUSH_INTERVAL_SECONDS,
+        name="flush_giveaway_db_job",
+    )
 
 restore_active_giveaways()
