@@ -1,5 +1,6 @@
-# New chat added -> setup permissions
 import threading
+import time
+from collections import OrderedDict
 
 from sqlalchemy import Boolean, Column, String
 
@@ -9,7 +10,6 @@ from FallenRobot.modules.sql import BASE, SESSION
 class Permissions(BASE):
     __tablename__ = "permissions"
     chat_id = Column(String(14), primary_key=True)
-    # Booleans are for "is this locked", _NOT_ "is this allowed"
     audio = Column(Boolean, default=False)
     voice = Column(Boolean, default=False)
     contact = Column(Boolean, default=False)
@@ -29,7 +29,7 @@ class Permissions(BASE):
     inline = Column(Boolean, default=False)
 
     def __init__(self, chat_id):
-        self.chat_id = str(chat_id)  # ensure string
+        self.chat_id = str(chat_id)
         self.audio = False
         self.voice = False
         self.contact = False
@@ -55,14 +55,13 @@ class Permissions(BASE):
 class Restrictions(BASE):
     __tablename__ = "restrictions"
     chat_id = Column(String(14), primary_key=True)
-    # Booleans are for "is this restricted", _NOT_ "is this allowed"
     messages = Column(Boolean, default=False)
     media = Column(Boolean, default=False)
     other = Column(Boolean, default=False)
     preview = Column(Boolean, default=False)
 
     def __init__(self, chat_id):
-        self.chat_id = str(chat_id)  # ensure string
+        self.chat_id = str(chat_id)
         self.messages = False
         self.media = False
         self.other = False
@@ -72,197 +71,202 @@ class Restrictions(BASE):
         return "<Restrictions for %s>" % self.chat_id
 
 
-# For those who faced database error, Just uncomment the
-# line below and run bot for 1 time & remove that line!
-
 Permissions.__table__.create(checkfirst=True)
-# Permissions.__table__.drop()
 Restrictions.__table__.create(checkfirst=True)
 
 PERM_LOCK = threading.RLock()
 RESTR_LOCK = threading.RLock()
 
+# ==============================================================================
+# CACHE TRÊN RAM (TTL 10 PHÚT + LRU EVICTION TỐI ĐA 500 NHÓM)
+# ==============================================================================
+_CACHE_LOCK = threading.RLock()
+_CACHE_TTL = 600.0
+_MAX_CACHE_CHATS = 500
+
+_PERM_CACHE = OrderedDict()   # {chat_id_str: (dict_of_perms or None, expires_at)}
+_RESTR_CACHE = OrderedDict()  # {chat_id_str: (dict_of_restrs or None, expires_at)}
+
+_PERM_FIELDS = (
+    "audio", "voice", "contact", "video", "document", "photo", "sticker",
+    "gif", "url", "bots", "forward", "game", "location", "rtl", "button",
+    "egame", "inline",
+)
+_RESTR_FIELDS = ("messages", "media", "other", "preview")
+
+
+def _prune_cache(cache_dict: OrderedDict, now: float):
+    expired = [k for k, (_, exp) in cache_dict.items() if now >= exp]
+    for k in expired:
+        cache_dict.pop(k, None)
+    if len(cache_dict) >= _MAX_CACHE_CHATS:
+        drop_count = max(1, len(cache_dict) // 5)
+        for k in list(cache_dict.keys())[:drop_count]:
+            cache_dict.pop(k, None)
+
+
+def _invalidate_locks_cache(chat_id: str):
+    cid = str(chat_id)
+    with _CACHE_LOCK:
+        _PERM_CACHE.pop(cid, None)
+        _RESTR_CACHE.pop(cid, None)
+
+
+def _get_perm_dict(chat_id: str):
+    cid = str(chat_id)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _PERM_CACHE.get(cid)
+        if cached and now < cached[1]:
+            _PERM_CACHE.move_to_end(cid)
+            return cached[0]
+
+    try:
+        row = SESSION.query(Permissions).get(cid)
+        data = {f: bool(getattr(row, f, False)) for f in _PERM_FIELDS} if row else None
+    finally:
+        SESSION.remove()
+
+    with _CACHE_LOCK:
+        _prune_cache(_PERM_CACHE, now)
+        _PERM_CACHE[cid] = (data, now + _CACHE_TTL)
+        _PERM_CACHE.move_to_end(cid)
+
+    return data
+
+
+def _get_restr_dict(chat_id: str):
+    cid = str(chat_id)
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _RESTR_CACHE.get(cid)
+        if cached and now < cached[1]:
+            _RESTR_CACHE.move_to_end(cid)
+            return cached[0]
+
+    try:
+        row = SESSION.query(Restrictions).get(cid)
+        data = {f: bool(getattr(row, f, False)) for f in _RESTR_FIELDS} if row else None
+    finally:
+        SESSION.remove()
+
+    with _CACHE_LOCK:
+        _prune_cache(_RESTR_CACHE, now)
+        _RESTR_CACHE[cid] = (data, now + _CACHE_TTL)
+        _RESTR_CACHE.move_to_end(cid)
+
+    return data
+
 
 def init_permissions(chat_id, reset=False):
-    curr_perm = SESSION.query(Permissions).get(str(chat_id))
-    if reset:
-        SESSION.delete(curr_perm)
-        SESSION.flush()
-    perm = Permissions(str(chat_id))
-    SESSION.add(perm)
-    SESSION.commit()
-    return perm
+    with PERM_LOCK:
+        try:
+            curr_perm = SESSION.query(Permissions).get(str(chat_id))
+            if reset and curr_perm:
+                SESSION.delete(curr_perm)
+                SESSION.flush()
+            perm = Permissions(str(chat_id))
+            SESSION.add(perm)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
+        _invalidate_locks_cache(chat_id)
 
 
 def init_restrictions(chat_id, reset=False):
-    curr_restr = SESSION.query(Restrictions).get(str(chat_id))
-    if reset:
-        SESSION.delete(curr_restr)
-        SESSION.flush()
-    restr = Restrictions(str(chat_id))
-    SESSION.add(restr)
-    SESSION.commit()
-    return restr
+    with RESTR_LOCK:
+        try:
+            curr_restr = SESSION.query(Restrictions).get(str(chat_id))
+            if reset and curr_restr:
+                SESSION.delete(curr_restr)
+                SESSION.flush()
+            restr = Restrictions(str(chat_id))
+            SESSION.add(restr)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
+        _invalidate_locks_cache(chat_id)
 
 
 def update_lock(chat_id, lock_type, locked):
     with PERM_LOCK:
-        curr_perm = SESSION.query(Permissions).get(str(chat_id))
-        if not curr_perm:
-            curr_perm = init_permissions(chat_id)
-
-        if lock_type == "audio":
-            curr_perm.audio = locked
-        elif lock_type == "voice":
-            curr_perm.voice = locked
-        elif lock_type == "contact":
-            curr_perm.contact = locked
-        elif lock_type == "video":
-            curr_perm.video = locked
-        elif lock_type == "document":
-            curr_perm.document = locked
-        elif lock_type == "photo":
-            curr_perm.photo = locked
-        elif lock_type == "sticker":
-            curr_perm.sticker = locked
-        elif lock_type == "gif":
-            curr_perm.gif = locked
-        elif lock_type == "url":
-            curr_perm.url = locked
-        elif lock_type == "bots":
-            curr_perm.bots = locked
-        elif lock_type == "forward":
-            curr_perm.forward = locked
-        elif lock_type == "game":
-            curr_perm.game = locked
-        elif lock_type == "location":
-            curr_perm.location = locked
-        elif lock_type == "rtl":
-            curr_perm.rtl = locked
-        elif lock_type == "button":
-            curr_perm.button = locked
-        elif lock_type == "egame":
-            curr_perm.egame = locked
-        elif lock_type == "inline":
-            curr_perm.inline = locked
-
-        SESSION.add(curr_perm)
-        SESSION.commit()
+        try:
+            curr_perm = SESSION.query(Permissions).get(str(chat_id))
+            if not curr_perm:
+                curr_perm = Permissions(str(chat_id))
+            if hasattr(curr_perm, lock_type):
+                setattr(curr_perm, lock_type, locked)
+            SESSION.add(curr_perm)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
+        _invalidate_locks_cache(chat_id)
 
 
 def update_restriction(chat_id, restr_type, locked):
     with RESTR_LOCK:
-        curr_restr = SESSION.query(Restrictions).get(str(chat_id))
-        if not curr_restr:
-            curr_restr = init_restrictions(chat_id)
-
-        if restr_type == "messages":
-            curr_restr.messages = locked
-        elif restr_type == "media":
-            curr_restr.media = locked
-        elif restr_type == "other":
-            curr_restr.other = locked
-        elif restr_type == "previews":
-            curr_restr.preview = locked
-        elif restr_type == "all":
-            curr_restr.messages = locked
-            curr_restr.media = locked
-            curr_restr.other = locked
-            curr_restr.preview = locked
-        SESSION.add(curr_restr)
-        SESSION.commit()
+        try:
+            curr_restr = SESSION.query(Restrictions).get(str(chat_id))
+            if not curr_restr:
+                curr_restr = Restrictions(str(chat_id))
+            if restr_type == "all":
+                for f in _RESTR_FIELDS:
+                    setattr(curr_restr, f, locked)
+            elif hasattr(curr_restr, restr_type):
+                setattr(curr_restr, restr_type, locked)
+            SESSION.add(curr_restr)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
+        _invalidate_locks_cache(chat_id)
 
 
 def is_locked(chat_id, lock_type):
-    curr_perm = SESSION.query(Permissions).get(str(chat_id))
-    SESSION.close()
-
-    if not curr_perm:
+    data = _get_perm_dict(chat_id)
+    if not data:
         return False
-
-    elif lock_type == "sticker":
-        return curr_perm.sticker
-    elif lock_type == "photo":
-        return curr_perm.photo
-    elif lock_type == "audio":
-        return curr_perm.audio
-    elif lock_type == "voice":
-        return curr_perm.voice
-    elif lock_type == "contact":
-        return curr_perm.contact
-    elif lock_type == "video":
-        return curr_perm.video
-    elif lock_type == "document":
-        return curr_perm.document
-    elif lock_type == "gif":
-        return curr_perm.gif
-    elif lock_type == "url":
-        return curr_perm.url
-    elif lock_type == "bots":
-        return curr_perm.bots
-    elif lock_type == "forward":
-        return curr_perm.forward
-    elif lock_type == "game":
-        return curr_perm.game
-    elif lock_type == "location":
-        return curr_perm.location
-    elif lock_type == "rtl":
-        return curr_perm.rtl
-    elif lock_type == "button":
-        return curr_perm.button
-    elif lock_type == "egame":
-        return curr_perm.egame
-    elif lock_type == "inline":
-        return curr_perm.inline
+    return bool(data.get(lock_type, False))
 
 
-def is_restr_locked(chat_id, lock_type):
-    curr_restr = SESSION.query(Restrictions).get(str(chat_id))
-    SESSION.close()
-
-    if not curr_restr:
+def is_restr_locked(chat_id, restr_type):
+    data = _get_restr_dict(chat_id)
+    if not data:
         return False
-
-    if lock_type == "messages":
-        return curr_restr.messages
-    elif lock_type == "media":
-        return curr_restr.media
-    elif lock_type == "other":
-        return curr_restr.other
-    elif lock_type == "previews":
-        return curr_restr.preview
-    elif lock_type == "all":
-        return (
-            curr_restr.messages
-            and curr_restr.media
-            and curr_restr.other
-            and curr_restr.preview
-        )
+    return bool(data.get(restr_type, False))
 
 
 def get_locks(chat_id):
     try:
         return SESSION.query(Permissions).get(str(chat_id))
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def get_restr(chat_id):
     try:
         return SESSION.query(Restrictions).get(str(chat_id))
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def migrate_chat(old_chat_id, new_chat_id):
     with PERM_LOCK:
-        perms = SESSION.query(Permissions).get(str(old_chat_id))
-        if perms:
-            perms.chat_id = str(new_chat_id)
-        SESSION.commit()
+        try:
+            perms = SESSION.query(Permissions).get(str(old_chat_id))
+            if perms:
+                perms.chat_id = str(new_chat_id)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
     with RESTR_LOCK:
-        rest = SESSION.query(Restrictions).get(str(old_chat_id))
-        if rest:
-            rest.chat_id = str(new_chat_id)
-        SESSION.commit()
+        try:
+            restr = SESSION.query(Restrictions).get(str(old_chat_id))
+            if restr:
+                restr.chat_id = str(new_chat_id)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
+
+    _invalidate_locks_cache(old_chat_id)
+    _invalidate_locks_cache(new_chat_id)
