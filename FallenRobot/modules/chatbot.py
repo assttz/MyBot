@@ -41,6 +41,19 @@ BACKUP_OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 BACKUP_CLOUDFLARE_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
 CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 
+# Danh sách model ưu tiên theo từng nhà cung cấp (tự động thử lần lượt nếu 404/lỗi)
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
+GROQ_MODELS = [
+    "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "qwen/qwen3-32b",
+]
+
 OPENROUTER_VIETNAMESE_MODELS = [
     "google/gemma-4-31b-it:free",
     "qwen/qwen3.8-27b:free",
@@ -175,7 +188,9 @@ def _get_clean_telegram_name(user: User) -> str:
     return cleaned_name[:40] if cleaned_name else "người lạ"
 
 
-def _format_thu_reply(raw_text: str, sender_username: Optional[str] = None, sender_name: str = "") -> str:
+def _format_thu_reply(
+    raw_text: str, sender_username: Optional[str] = None, sender_name: str = ""
+) -> str:
     """
     Làm sạch câu trả lời của AI:
     - Loại bỏ toàn bộ các cặp dấu ngoặc vuông [...] ở mọi vị trí trong câu trả lời.
@@ -184,12 +199,9 @@ def _format_thu_reply(raw_text: str, sender_username: Optional[str] = None, send
     """
     cleaned = (raw_text or "").strip()
 
-    # Gỡ bỏ tất cả các đoạn nằm trong dấu ngoặc vuông [...]
     cleaned = re.sub(r"\[[^\]]*\]", "", cleaned)
-    # Xóa sạch mọi dấu ngoặc vuông đơn lẻ còn sót lại
     cleaned = cleaned.replace("[", "").replace("]", "")
 
-    # Nếu AI lỡ gọi @username của người gửi thì đổi thành tên hiển thị Telegram
     if sender_username:
         uname = sender_username.lstrip("@")
         if uname:
@@ -201,9 +213,9 @@ def _format_thu_reply(raw_text: str, sender_username: Optional[str] = None, send
                 flags=re.IGNORECASE,
             )
 
-    # Gỡ tiền tố tên thừa ở đầu câu nếu model tự thêm
-    cleaned = re.sub(r"^\s*(?:from\s+thư|thư)\s*[:\-–]\s*", "", cleaned, flags=re.IGNORECASE)
-    # Chuẩn hóa khoảng trắng ngang nhưng giữ nguyên xuống dòng
+    cleaned = re.sub(
+        r"^\s*(?:from\s+thư|thư)\s*[:\-–]\s*", "", cleaned, flags=re.IGNORECASE
+    )
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
     if not cleaned:
@@ -273,10 +285,6 @@ def _call_gemini(history: List[dict], api_key: str) -> Tuple[Optional[str], bool
         gemini_role = "model" if msg["role"] == "assistant" else "user"
         contents.append({"role": gemini_role, "parts": [{"text": msg["content"]}]})
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={api_key}"
-    )
     payload = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": contents,
@@ -286,24 +294,34 @@ def _call_gemini(history: List[dict], api_key: str) -> Tuple[Optional[str], bool
         },
     }
 
-    try:
-        resp = requests.post(url, json=payload, timeout=15)
-        if resp.status_code != 200:
-            is_limit = _is_limit_error(resp.status_code, resp.text)
-            LOGGER.warning(
-                f"Gemini API trả về mã {resp.status_code}: {resp.text[:200]}"
-            )
-            return None, is_limit
-        data = resp.json()
-        candidates = data.get("candidates", [])
-        if not candidates:
-            return None, False
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts).strip()
-        return (text or None), False
-    except Exception as e:
-        LOGGER.warning(f"Lỗi khi gọi Gemini API: {e}")
-        return None, False
+    any_limited = False
+    for model_name in GEMINI_MODELS:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={api_key}"
+        )
+        try:
+            resp = requests.post(url, json=payload, timeout=15)
+            if resp.status_code != 200:
+                if _is_limit_error(resp.status_code, resp.text):
+                    any_limited = True
+                LOGGER.warning(
+                    f"Gemini API ({model_name}) trả về mã {resp.status_code}: {resp.text[:200]}"
+                )
+                continue
+            data = resp.json()
+            candidates = data.get("candidates", [])
+            if not candidates:
+                continue
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts).strip()
+            if text:
+                return text, False
+        except Exception as e:
+            LOGGER.warning(f"Lỗi khi gọi Gemini API ({model_name}): {e}")
+            continue
+
+    return None, any_limited
 
 
 def _call_groq(history: List[dict], api_key: str) -> Tuple[Optional[str], bool]:
@@ -316,28 +334,36 @@ def _call_groq(history: List[dict], api_key: str) -> Tuple[Optional[str], bool]:
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    payload = {
-        "model": "llama-3.3-70b-versatile",
-        "messages": messages,
-        "temperature": 0.95,
-        "max_tokens": 450,
-    }
 
-    try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=15)
-        if resp.status_code != 200:
-            is_limit = _is_limit_error(resp.status_code, resp.text)
-            LOGGER.warning(f"Groq API trả về mã {resp.status_code}: {resp.text[:200]}")
-            return None, is_limit
-        data = resp.json()
-        choices = data.get("choices", [])
-        if not choices:
-            return None, False
-        text = choices[0].get("message", {}).get("content", "").strip()
-        return (text or None), False
-    except Exception as e:
-        LOGGER.warning(f"Lỗi khi gọi Groq API: {e}")
-        return None, False
+    any_limited = False
+    for model_name in GROQ_MODELS:
+        payload = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": 0.95,
+            "max_tokens": 450,
+        }
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=15)
+            if resp.status_code != 200:
+                if _is_limit_error(resp.status_code, resp.text):
+                    any_limited = True
+                LOGGER.warning(
+                    f"Groq API ({model_name}) trả về mã {resp.status_code}: {resp.text[:200]}"
+                )
+                continue
+            data = resp.json()
+            choices = data.get("choices", [])
+            if not choices:
+                continue
+            text = choices[0].get("message", {}).get("content", "").strip()
+            if text:
+                return text, False
+        except Exception as e:
+            LOGGER.warning(f"Lỗi khi gọi Groq API ({model_name}): {e}")
+            continue
+
+    return None, any_limited
 
 
 def _call_openrouter(history: List[dict]) -> Optional[str]:
@@ -346,10 +372,12 @@ def _call_openrouter(history: List[dict]) -> Optional[str]:
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
     url = "https://openrouter.ai/api/v1/chat/completions"
+    # HTTP headers yêu cầu chuỗi ASCII thuần (latin-1), tránh dùng ký tự tiếng Việt có dấu ở X-Title
+    safe_title = (BOT_NAME or "Telegram Chatbot").encode("ascii", "ignore").decode("ascii").strip() or "Telegram Chatbot"
     headers = {
         "Authorization": f"Bearer {BACKUP_OPENROUTER_KEY}",
         "Content-Type": "application/json",
-        "X-Title": BOT_NAME or "Telegram Chatbot",
+        "X-Title": safe_title,
     }
 
     for model_name in OPENROUTER_VIETNAMESE_MODELS:
@@ -475,7 +503,6 @@ def _generate_ai_reply(
         ):
             _append_history(chat_id, "assistant", replied_thu_msg)
 
-    # Dùng tên hiển thị Telegram (không bọc ngoặc vuông [] để tránh model bắt chước)
     formatted_user_msg = f"{sender_name} nói: {user_text}"
     _append_history(chat_id, "user", formatted_user_msg)
     history = _get_history(chat_id)
@@ -540,14 +567,15 @@ def fallenrm(update: Update, context: CallbackContext) -> str:
         query.answer("Đã tắt Chatbot AI!")
         update.effective_message.edit_text(
             "Đã <b>tắt</b> chế độ trò chuyện AI của Thư bởi {}.".format(
-                mention_html(user.id, html.escape(user.first_name))
+                mention_html(user.id, html.escape(user.first_name or "Admin"))
             ),
             parse_mode=ParseMode.HTML,
         )
+        chat_title = html.escape(chat.title or "Chat Riêng")
         return (
-            f"<b>{html.escape(chat.title)}:</b>\n"
+            f"<b>{chat_title}:</b>\n"
             f"#CHATBOT_DISABLED\n"
-            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
         )
     return ""
 
@@ -564,14 +592,15 @@ def fallenadd(update: Update, context: CallbackContext) -> str:
         query.answer("Đã bật Chatbot AI!")
         update.effective_message.edit_text(
             "Đã <b>bật</b> chế độ trò chuyện AI của Thư bởi {}.".format(
-                mention_html(user.id, html.escape(user.first_name))
+                mention_html(user.id, html.escape(user.first_name or "Admin"))
             ),
             parse_mode=ParseMode.HTML,
         )
+        chat_title = html.escape(chat.title or "Chat Riêng")
         return (
-            f"<b>{html.escape(chat.title)}:</b>\n"
+            f"<b>{chat_title}:</b>\n"
             f"#CHATBOT_ENABLED\n"
-            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
         )
     return ""
 
