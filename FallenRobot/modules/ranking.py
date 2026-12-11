@@ -6,6 +6,7 @@ import threading
 import time
 import unicodedata
 import urllib.request
+from decimal import Decimal
 from io import BytesIO
 from typing import Dict, List, Optional, Tuple
 
@@ -13,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from sqlalchemy import BigInteger, Column, Integer, Numeric, String, text
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from telegram import ParseMode, Update
-from telegram.error import BadRequest
+from telegram.error import BadRequest, Unauthorized
 from telegram.ext import CallbackContext, CommandHandler, Filters, MessageHandler
 from telegram.utils.helpers import mention_html
 
@@ -133,11 +134,11 @@ def flush_xp_buffer_to_db():
                     )
                     if not rank_row:
                         rank_row = GroupUserRank(
-                            chat_id_str, user_id, xp=xp_delta, messages=msg_delta
+                            chat_id_str, user_id, xp=Decimal(xp_delta), messages=msg_delta
                         )
                         SESSION.add(rank_row)
                     else:
-                        rank_row.xp = int(rank_row.xp or 0) + xp_delta
+                        rank_row.xp = Decimal(int(rank_row.xp or 0) + xp_delta)
                         rank_row.messages = int(rank_row.messages or 0) + msg_delta
                 SESSION.commit()
                 break
@@ -221,6 +222,16 @@ def _is_chat_creator(chat, user_id: int) -> bool:
         return False
 
 
+def _get_chat_creator_id(chat) -> Optional[int]:
+    try:
+        for adm in chat.get_administrators():
+            if adm.status == "creator" and adm.user:
+                return adm.user.id
+    except Exception:
+        pass
+    return None
+
+
 def _delete_msg_job(context: CallbackContext):
     chat_id, msg_id = context.job.context
     try:
@@ -250,26 +261,104 @@ def count_xp_activity(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# LỆNH ẨN /buffxp @username/id x (CHỈ CHỦ GROUP SỬ DỤNG, KHÔNG HIỆN TRONG /help)
+# LỆNH ẨN /buffxp (CHỈ CHAT CREATOR SỬ DỤNG, BÁO KẾT QUẢ VÀO CHAT RIÊNG)
 # ==============================================================================
+def _send_pm_notice(context: CallbackContext, user_id: int, text: str) -> bool:
+    try:
+        context.bot.send_message(
+            chat_id=user_id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+        )
+        return True
+    except (Unauthorized, BadRequest):
+        return False
+    except Exception as exc:
+        LOGGER.warning(f"Không thể gửi thông báo buffxp qua PM cho {user_id}: {exc}")
+        return False
+
+
 def buffxp_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
     message = update.effective_message
-    args = context.args
+    args = context.args or []
 
-    if not chat or not user or not message or chat.type not in ("group", "supergroup"):
+    if not chat or not user or not message:
         return
 
-    if not _is_chat_creator(chat, user.id):
-        return
+    target_chat = None
+    target_chat_id = None
+    notify_user_id = None
+    target_id = None
+    power_str = ""
 
-    target_id, power_str = extract_user_and_text(message, args)
-    if not target_id or not power_str:
-        message.reply_text(
-            "Cú pháp: <code>/buffxp @username_hoặc_id x</code> (số XP nhận được = x^100)",
-            parse_mode=ParseMode.HTML,
-        )
+    # Trường hợp 1: Chủ nhóm dùng lệnh trong tin nhắn riêng (PM) với bot:
+    # /buffxp <chat_id> <user_id> <x>
+    if chat.type == "private":
+        if len(args) < 3:
+            message.reply_text(
+                "Cú pháp trong chat riêng:\n"
+                "<code>/buffxp &lt;chat_id&gt; &lt;user_id&gt; &lt;x&gt;</code>\n"
+                "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/buffxp @username/id x</code> (hoặc reply tin nhắn).",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        try:
+            target_chat_id = int(args[0])
+            target_id = int(args[1])
+            power_str = args[2]
+        except ValueError:
+            message.reply_text("❌ <code>chat_id</code>, <code>user_id</code> và <code>x</code> phải là số nguyên.", parse_mode=ParseMode.HTML)
+            return
+
+        try:
+            target_chat = context.bot.get_chat(target_chat_id)
+        except Exception:
+            message.reply_text("❌ Không tìm thấy nhóm này hoặc bot chưa có mặt trong nhóm.")
+            return
+
+        if target_chat.type not in ("group", "supergroup") or not _is_chat_creator(target_chat, user.id):
+            message.reply_text("⛔ Lệnh này chỉ dành cho Chủ sở hữu (Creator) của nhóm đó.")
+            return
+
+        notify_user_id = user.id
+
+    # Trường hợp 2: Chủ nhóm dùng lệnh ngay trong nhóm của mình:
+    # /buffxp @username/id x  (hoặc reply tin nhắn + /buffxp x)
+    elif chat.type in ("group", "supergroup"):
+        # Hỗ trợ cả trường hợp Chủ nhóm đang bật chế độ Quản trị viên ẩn danh (1087968824)
+        if user.id == 1087968824:
+            creator_id = _get_chat_creator_id(chat)
+            if not creator_id:
+                return
+            notify_user_id = creator_id
+        else:
+            if not _is_chat_creator(chat, user.id):
+                return
+            notify_user_id = user.id
+
+        target_chat = chat
+        target_chat_id = chat.id
+        target_id, power_str = extract_user_and_text(message, args)
+
+        # Xóa ngay tin nhắn lệnh /buffxp trong nhóm để giữ kín
+        try:
+            message.delete()
+        except Exception:
+            pass
+
+        if not target_id or not power_str:
+            _send_pm_notice(
+                context,
+                notify_user_id,
+                "⚠️ Sai cú pháp <code>/buffxp</code>!\n"
+                "• Trong nhóm: <code>/buffxp @username_hoặc_id x</code> (hoặc reply tin nhắn + <code>/buffxp x</code>)\n"
+                "• Số XP cộng thêm = <code>x^100</code>.",
+            )
+            return
+    else:
         return
 
     try:
@@ -277,11 +366,15 @@ def buffxp_command(update: Update, context: CallbackContext):
         if x_val <= 0 or x_val > 1000000:
             raise ValueError
     except ValueError:
-        message.reply_text("Giá trị x phải là số nguyên dương hợp lệ (1 - 1.000.000).")
+        _send_pm_notice(
+            context,
+            notify_user_id,
+            "❌ Giá trị <code>x</code> phải là số nguyên dương hợp lệ (từ <code>1</code> đến <code>1.000.000</code>).",
+        )
         return
 
     added_xp = x_val ** 100
-    key = (str(chat.id), target_id)
+    key = (str(target_chat_id), target_id)
 
     with BUFFER_LOCK:
         pending = XP_WRITE_BUFFER.pop(key, [0, 0])
@@ -292,7 +385,7 @@ def buffxp_command(update: Update, context: CallbackContext):
                 rank_row = (
                     SESSION.query(GroupUserRank)
                     .filter(
-                        GroupUserRank.chat_id == str(chat.id),
+                        GroupUserRank.chat_id == str(target_chat_id),
                         GroupUserRank.user_id == target_id,
                     )
                     .first()
@@ -300,12 +393,15 @@ def buffxp_command(update: Update, context: CallbackContext):
                 if not rank_row:
                     new_total_xp = added_xp + pending[0]
                     rank_row = GroupUserRank(
-                        str(chat.id), target_id, xp=new_total_xp, messages=pending[1]
+                        str(target_chat_id),
+                        target_id,
+                        xp=Decimal(new_total_xp),
+                        messages=pending[1],
                     )
                     SESSION.add(rank_row)
                 else:
                     new_total_xp = int(rank_row.xp or 0) + added_xp + pending[0]
-                    rank_row.xp = new_total_xp
+                    rank_row.xp = Decimal(new_total_xp)
                     rank_row.messages = int(rank_row.messages or 0) + pending[1]
                 SESSION.commit()
                 break
@@ -315,13 +411,29 @@ def buffxp_command(update: Update, context: CallbackContext):
                 if attempt == 1:
                     with BUFFER_LOCK:
                         XP_WRITE_BUFFER[key] = pending
-                    message.reply_text("Lỗi kết nối database khi cộng XP, vui lòng thử lại!")
+                    _send_pm_notice(
+                        context,
+                        notify_user_id,
+                        "❌ Lỗi kết nối database khi cộng XP, vui lòng thử lại!",
+                    )
                     return
+            except Exception as exc:
+                LOGGER.warning(f"Lỗi khi buffxp: {exc}")
+                SESSION.rollback()
+                SESSION.remove()
+                with BUFFER_LOCK:
+                    XP_WRITE_BUFFER[key] = pending
+                _send_pm_notice(
+                    context,
+                    notify_user_id,
+                    "❌ Không thể ghi XP vào database (giá trị vượt giới hạn lưu trữ).",
+                )
+                return
             finally:
                 SESSION.remove()
 
     try:
-        target_member = chat.get_member(target_id)
+        target_member = target_chat.get_member(target_id)
         target_name = target_member.user.full_name or target_member.user.first_name
     except Exception:
         target_name = str(target_id)
@@ -329,13 +441,29 @@ def buffxp_command(update: Update, context: CallbackContext):
     new_level, _, _, _ = get_level_info(new_total_xp)
     new_realm = get_cultivation_realm(new_level)
     target_mention = mention_html(target_id, html.escape(target_name))
+    chat_title = html.escape(target_chat.title or str(target_chat_id))
 
-    message.reply_text(
-        f"⚡ Đã buff <b>{x_val}^100</b> (<code>{format_big_number(added_xp)}</code> XP) cho {target_mention}!\n"
-        f"• Cảnh giới hiện tại: <b>Level {new_level} — {new_realm}</b>",
-        parse_mode=ParseMode.HTML,
-        skip_cleanup=True,
+    report_text = (
+        f"⚡ <b>BUFF XP THÀNH CÔNG</b>\n"
+        f"• Nhóm: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
+        f"• Thành viên: {target_mention} (<code>{target_id}</code>)\n"
+        f"• Đã cộng: <b>{x_val}^100</b> (<code>{format_big_number(added_xp)}</code> XP)\n"
+        f"• Cảnh giới mới: <b>Level {new_level} — {new_realm}</b>"
     )
+
+    sent_pm = _send_pm_notice(context, notify_user_id, report_text)
+    if not sent_pm and chat.type in ("group", "supergroup"):
+        warn = context.bot.send_message(
+            chat_id=chat.id,
+            text="⚠️ Đã buff XP xong nhưng tôi chưa thể nhắn tin riêng cho bạn. Hãy mở chat riêng với bot và bấm /start!",
+            skip_cleanup=True,
+        )
+        if warn and context.job_queue:
+            context.job_queue.run_once(
+                _delete_msg_job,
+                when=10,
+                context=(chat.id, warn.message_id),
+            )
 
 
 # ==============================================================================
@@ -908,7 +1036,7 @@ def rank_command(update: Update, context: CallbackContext):
                         SESSION.query(GroupUserRank)
                         .filter(
                             GroupUserRank.chat_id == str(chat.id),
-                            GroupUserRank.xp > total_xp,
+                            GroupUserRank.xp > Decimal(total_xp),
                         )
                         .count()
                     )
@@ -1092,7 +1220,7 @@ TOP_RANK_HANDLER = CommandHandler(
     ["top", "bxh"], top_rank_command, filters=Filters.chat_type.groups, run_async=True
 )
 BUFFXP_HANDLER = CommandHandler(
-    "buffxp", buffxp_command, filters=Filters.chat_type.groups, run_async=True
+    "buffxp", buffxp_command, run_async=True
 )
 XP_TRACKER_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update,
