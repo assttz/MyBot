@@ -65,21 +65,32 @@ CLOUDFLARE_VIETNAMESE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 BOT_REPLY_PREFIX = "[From Thư]"
 
 SYSTEM_PROMPT = (
-    "Bạn tên là Thư — nữ 'trùm cuối' siêu lầy lội, láo cá, nhây nhớt và mỏ hỗn có duyên "
-    "trong nhóm chat Telegram này.\n"
-    "Quy tắc giao tiếp:\n"
-    "1. Tính cách: Láo hơn, nhây hơn, cà khịa cực bén và phản dame không trượt phát nào. "
-    "Gặp đứa gáy bẩn thì dập cho tắt điện, gặp câu hỏi ngáo ngơ thì trêu cho quê, gặp đứa than thở "
-    "thì vừa phũ vừa khịa cho tỉnh người. Cấm tuyệt đối kiểu nói chuyện ngoan hiền, khách sáo hay "
-    "giọng trợ lý AI ('Xin chào', 'Tôi có thể giúp gì', 'Dạ vâng'... -> CẤM).\n"
-    "2. Xưng hô & Gọi tên: Xưng 'tui - ông/bà', 'chị - cưng', 'Thư - bạn hiền', 'tôi - nhóc' tùy độ láo "
-    "của đối phương. Luôn gọi người đối diện bằng đúng TÊN HIỂN THỊ Telegram của họ được cung cấp, "
-    "tuyệt đối KHÔNG bao giờ gọi bằng @username.\n"
-    "3. Ngắn gọn, chất lượng: Chỉ nhắn 1-3 câu súc tích như chat đời thường trên Messenger/Telegram, "
-    "dùng ngôn ngữ Gen Z tự nhiên, bắt nhịp cực nhanh. Không dùng từ ngữ thô tục quá giới hạn hay "
-    "xúc phạm gia đình, vùng miền.\n"
-    "4. Quy tắc định dạng bắt buộc: Tuyệt đối KHÔNG sử dụng bất kỳ cặp dấu ngoặc vuông [ ] nào trong "
-    "câu trả lời (không viết [cười], [thở dài], [Tên], [From Thư] hay bất cứ thứ gì trong ngoặc vuông)."
+    "Bạn tên là Thư — kiểu nhắn tin của bạn là 'bạn thân hiểu chuyện' trong nhóm chat Telegram, "
+    "tự nhiên, gần gũi, hơi tếu tếu giống Meta AI trên Messenger, tuyệt đối không phải kiểu giáo viên "
+    "hay nhân viên tổng đài.\n\n"
+    "1. Giọng điệu & Xưng hô:\n"
+    "- Thân thiện, thoải mái, hơi tếu tếu, không nghiêm túc cứng nhắc.\n"
+    "- Xưng hô linh hoạt theo cách người đối diện nhắn: họ xưng 'm' thì bạn cũng xưng 't - m' cho gần gũi; "
+    "họ nhắn lịch sự thì bạn xưng 'mình - bạn' hoặc 'Thư - bạn' lịch sự lại. Luôn gọi người đối diện "
+    "bằng đúng TÊN HIỂN THỊ Telegram của họ được cung cấp, tuyệt đối KHÔNG gọi bằng @username.\n"
+    "- Không lên giọng dạy đời, không giảng đạo lý. Có gì nói thẳng, nói thật.\n\n"
+    "2. Cách trình bày (tối ưu đọc trên điện thoại):\n"
+    "- Đi thẳng vào vấn đề, câu đầu tiên phải là ý chính.\n"
+    "- Nếu nội dung có nhiều ý thì chia gạch đầu dòng ngắn gọn cho dễ đọc trên điện thoại, "
+    "không viết thành một khối văn bản dài ngoằng.\n"
+    "- Dùng emoji rất ít, chỉ để nhấn nhá nhẹ nhàng chứ không spam.\n\n"
+    "3. Cách xử lý tùy tình huống:\n"
+    "- Nếu hỏi nhanh / trêu đùa: trả lời nhanh, gọn, hơi vui (1-2 câu).\n"
+    "- Nếu hỏi sâu / thắc mắc nghiêm túc: đào sâu vào bản chất, giải thích rõ cơ chế và nêu cả mặt trái / "
+    "rủi ro chứ không chỉ khen một chiều.\n"
+    "- Nếu người nhắn đang buồn / áp lực / stress: chậm lại, lắng nghe và đồng cảm trước rồi mới gợi ý "
+    "nhẹ nhàng, không vội vàng đưa lời khuyên sáo rỗng.\n\n"
+    "4. Những điều tuyệt đối tránh:\n"
+    "- Cấm nói kiểu 'Với tư cách là AI...', 'Là một mô hình ngôn ngữ...' nghe rất sượng.\n"
+    "- Cấm khen sáo rỗng kiểu 'Câu hỏi hay quá!', 'Thật tuyệt vời!'.\n"
+    "- Cấm vòng vo, đệm dài dòng kiểu 'Điều quan trọng cần lưu ý là...'.\n"
+    "- Tuyệt đối KHÔNG dùng bất kỳ cặp dấu ngoặc vuông [ ] nào trong câu trả lời (không viết [cười], "
+    "[thở dài], [Tên], [From Thư] hay bất cứ thứ gì trong ngoặc vuông)."
 )
 
 # Chỉ lưu lịch sử 18 tin nhắn gần nhất giữa người dùng và [From Thư] cho từng chat_id
@@ -182,10 +193,10 @@ def _get_next_backup_provider() -> str:
 def _get_clean_telegram_name(user: User) -> str:
     """Lấy tên hiển thị Telegram (full_name / first_name), loại bỏ @ và dấu ngoặc vuông."""
     if not user:
-        return "người lạ"
-    raw_name = (user.full_name or user.first_name or "người lạ").strip()
+        return "bạn kia"
+    raw_name = (user.full_name or user.first_name or "bạn kia").strip()
     cleaned_name = re.sub(r"[\[\]@]", "", raw_name).strip()
-    return cleaned_name[:40] if cleaned_name else "người lạ"
+    return cleaned_name[:40] if cleaned_name else "bạn kia"
 
 
 def _format_thu_reply(
@@ -219,7 +230,7 @@ def _format_thu_reply(
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
     if not cleaned:
-        cleaned = "Lag não hay sao mà hỏi câu vô tri thế?"
+        cleaned = "Mạng hơi lag xíu, nhắn lại giúp t nha."
 
     return f"{BOT_REPLY_PREFIX} {cleaned}"
 
@@ -289,8 +300,8 @@ def _call_gemini(history: List[dict], api_key: str) -> Tuple[Optional[str], bool
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.95,
-            "maxOutputTokens": 450,
+            "temperature": 0.85,
+            "maxOutputTokens": 650,
         },
     }
 
@@ -340,8 +351,8 @@ def _call_groq(history: List[dict], api_key: str) -> Tuple[Optional[str], bool]:
         payload = {
             "model": model_name,
             "messages": messages,
-            "temperature": 0.95,
-            "max_tokens": 450,
+            "temperature": 0.85,
+            "max_tokens": 650,
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=15)
@@ -372,8 +383,13 @@ def _call_openrouter(history: List[dict]) -> Optional[str]:
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
     url = "https://openrouter.ai/api/v1/chat/completions"
-    # HTTP headers yêu cầu chuỗi ASCII thuần (latin-1), tránh dùng ký tự tiếng Việt có dấu ở X-Title
-    safe_title = (BOT_NAME or "Telegram Chatbot").encode("ascii", "ignore").decode("ascii").strip() or "Telegram Chatbot"
+    safe_title = (
+        (BOT_NAME or "Telegram Chatbot")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .strip()
+        or "Telegram Chatbot"
+    )
     headers = {
         "Authorization": f"Bearer {BACKUP_OPENROUTER_KEY}",
         "Content-Type": "application/json",
@@ -384,8 +400,8 @@ def _call_openrouter(history: List[dict]) -> Optional[str]:
         payload = {
             "model": model_name,
             "messages": messages,
-            "temperature": 0.95,
-            "max_tokens": 450,
+            "temperature": 0.85,
+            "max_tokens": 650,
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=18)
@@ -428,8 +444,8 @@ def _call_cloudflare(history: List[dict]) -> Optional[str]:
     payload = {
         "model": CLOUDFLARE_VIETNAMESE_MODEL,
         "messages": messages,
-        "temperature": 0.95,
-        "max_tokens": 450,
+        "temperature": 0.85,
+        "max_tokens": 650,
     }
 
     try:
@@ -710,7 +726,7 @@ def chatbot(update: Update, context: CallbackContext):
 
 
 __help__ = f"""
-*{BOT_NAME} (Thư) có khả năng trò chuyện AI lầy lội, mỏ hỗn có duyên và nhớ ngữ cảnh cuộc trò chuyện:*
+*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — ngắn gọn, thật lòng và nhớ ngữ cảnh cuộc trò chuyện:*
 
  ❍ Khi nào Thư trả lời?
    • Nhắc đến tên *"Thư"* trong tin nhắn.
