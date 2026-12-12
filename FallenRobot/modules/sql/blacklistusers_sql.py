@@ -1,75 +1,163 @@
 import threading
+import time
+from typing import Dict, Optional
 
-from sqlalchemy import Column, String, UnicodeText
+from sqlalchemy import BigInteger, Column, String, UnicodeText, text
+from sqlalchemy.exc import OperationalError, PendingRollbackError
 
 from FallenRobot.modules.sql import BASE, SESSION
 
 
 class BlacklistUsers(BASE):
     __tablename__ = "blacklistusers"
-    user_id = Column(String(14), primary_key=True)
+    user_id = Column(String(20), primary_key=True)
     reason = Column(UnicodeText)
+    username = Column(UnicodeText)
+    full_name = Column(UnicodeText)
+    blocked_at = Column(BigInteger, default=0)
 
-    def __init__(self, user_id, reason=None):
+    def __init__(
+        self,
+        user_id,
+        reason=None,
+        username=None,
+        full_name=None,
+        blocked_at=None,
+    ):
         self.user_id = str(user_id)
         self.reason = reason
+        self.username = username
+        self.full_name = full_name
+        self.blocked_at = int(blocked_at or time.time())
 
 
 BlacklistUsers.__table__.create(checkfirst=True)
 
-BLACKLIST_LOCK = threading.RLock()
-BLACKLIST_USERS = set()
-
-
-def blacklist_user(user_id, reason=None):
-    with BLACKLIST_LOCK:
-        try:
-            user = SESSION.query(BlacklistUsers).get(str(user_id))
-            if not user:
-                user = BlacklistUsers(str(user_id), reason)
-            else:
-                user.reason = reason
-
-            SESSION.add(user)
-            SESSION.commit()
-        finally:
-            SESSION.remove()
-        __load_blacklist_userid_list()
-
-
-def unblacklist_user(user_id):
-    with BLACKLIST_LOCK:
-        try:
-            user = SESSION.query(BlacklistUsers).get(str(user_id))
-            if user:
-                SESSION.delete(user)
-
-            SESSION.commit()
-        finally:
-            SESSION.remove()
-        __load_blacklist_userid_list()
-
-
-def get_reason(user_id):
+# Bổ sung cột mới tự động nếu bảng cũ trên Neon PostgreSQL đã tồn tại
+for _alter_sql in (
+    "ALTER TABLE blacklistusers ADD COLUMN IF NOT EXISTS username TEXT;",
+    "ALTER TABLE blacklistusers ADD COLUMN IF NOT EXISTS full_name TEXT;",
+    "ALTER TABLE blacklistusers ADD COLUMN IF NOT EXISTS blocked_at BIGINT DEFAULT 0;",
+):
     try:
-        user = SESSION.query(BlacklistUsers).get(str(user_id))
-        if user:
-            return user.reason or ""
-        return ""
+        SESSION.execute(text(_alter_sql))
+        SESSION.commit()
+    except Exception:
+        SESSION.rollback()
     finally:
         SESSION.remove()
 
+BLACKLIST_LOCK = threading.RLock()
+# {user_id_int: {"reason": str, "username": str, "full_name": str, "blocked_at": int}}
+BLACKLIST_USERS: Dict[int, dict] = {}
 
-def is_user_blacklisted(user_id):
+
+def blacklist_user(
+    user_id: int,
+    reason: Optional[str] = None,
+    username: Optional[str] = None,
+    full_name: Optional[str] = None,
+):
+    uid = int(user_id)
+    now_ts = int(time.time())
+    clean_reason = (reason or "").strip() or None
+    clean_uname = (username or "").lstrip("@").strip() or None
+    clean_name = (full_name or "").strip() or None
+
+    with BLACKLIST_LOCK:
+        for attempt in range(2):
+            try:
+                user = SESSION.query(BlacklistUsers).get(str(uid))
+                if not user:
+                    user = BlacklistUsers(
+                        user_id=str(uid),
+                        reason=clean_reason,
+                        username=clean_uname,
+                        full_name=clean_name,
+                        blocked_at=now_ts,
+                    )
+                else:
+                    user.reason = clean_reason
+                    if clean_uname:
+                        user.username = clean_uname
+                    if clean_name:
+                        user.full_name = clean_name
+                    user.blocked_at = now_ts
+
+                SESSION.add(user)
+                SESSION.commit()
+                BLACKLIST_USERS[uid] = {
+                    "reason": user.reason or "",
+                    "username": user.username or "",
+                    "full_name": user.full_name or "",
+                    "blocked_at": int(user.blocked_at or now_ts),
+                }
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+            finally:
+                SESSION.remove()
+
+
+def unblacklist_user(user_id: int) -> bool:
+    uid = int(user_id)
+    with BLACKLIST_LOCK:
+        removed = uid in BLACKLIST_USERS
+        for attempt in range(2):
+            try:
+                user = SESSION.query(BlacklistUsers).get(str(uid))
+                if user:
+                    SESSION.delete(user)
+                    removed = True
+                SESSION.commit()
+                BLACKLIST_USERS.pop(uid, None)
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+            finally:
+                SESSION.remove()
+        return removed
+
+
+def get_reason(user_id: int) -> str:
+    info = BLACKLIST_USERS.get(int(user_id))
+    return info.get("reason", "") if info else ""
+
+
+def get_blocked_info(user_id: int) -> Optional[dict]:
+    return BLACKLIST_USERS.get(int(user_id))
+
+
+def get_all_blocked() -> Dict[int, dict]:
+    with BLACKLIST_LOCK:
+        return dict(BLACKLIST_USERS)
+
+
+def is_user_blacklisted(user_id: int) -> bool:
+    if not user_id:
+        return False
     return int(user_id) in BLACKLIST_USERS
 
 
 def __load_blacklist_userid_list():
     global BLACKLIST_USERS
-    try:
-        BLACKLIST_USERS = {int(x.user_id) for x in SESSION.query(BlacklistUsers).all()}
-    finally:
-        SESSION.remove()
+    with BLACKLIST_LOCK:
+        try:
+            rows = SESSION.query(BlacklistUsers).all()
+            BLACKLIST_USERS = {
+                int(x.user_id): {
+                    "reason": x.reason or "",
+                    "username": x.username or "",
+                    "full_name": x.full_name or "",
+                    "blocked_at": int(x.blocked_at or 0),
+                }
+                for x in rows
+                if str(x.user_id).lstrip("-").isdigit()
+            }
+        finally:
+            SESSION.remove()
 
 
 __load_blacklist_userid_list()
