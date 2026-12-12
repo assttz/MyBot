@@ -33,12 +33,12 @@ class WarnFilters(BASE):
     reply = Column(UnicodeText, nullable=False)
 
     def __init__(self, chat_id, keyword, reply):
-        self.chat_id = str(chat_id)  # ensure string
+        self.chat_id = str(chat_id)
         self.keyword = keyword
         self.reply = reply
 
     def __repr__(self):
-        return "<Permissions for %s>" % self.chat_id
+        return "<WarnFilter %s for>" % self.chat_id
 
     def __eq__(self, other):
         return bool(
@@ -76,51 +76,54 @@ WARN_FILTERS = {}
 
 def warn_user(user_id, chat_id, reason=None):
     with WARN_INSERTION_LOCK:
-        warned_user = SESSION.query(Warns).get((user_id, str(chat_id)))
-        if not warned_user:
-            warned_user = Warns(user_id, str(chat_id))
+        try:
+            warned_user = SESSION.query(Warns).get((user_id, str(chat_id)))
+            if not warned_user:
+                warned_user = Warns(user_id, str(chat_id))
 
-        warned_user.num_warns += 1
-        if reason:
-            warned_user.reasons = warned_user.reasons + [
-                reason
-            ]  # TODO:: double check this wizardry
+            warned_user.num_warns += 1
+            if reason:
+                warned_user.reasons = list(warned_user.reasons or []) + [reason]
 
-        reasons = warned_user.reasons
-        num = warned_user.num_warns
+            reasons = list(warned_user.reasons or [])
+            num = warned_user.num_warns
 
-        SESSION.add(warned_user)
-        SESSION.commit()
-
-        return num, reasons
+            SESSION.add(warned_user)
+            SESSION.commit()
+            return num, reasons
+        finally:
+            SESSION.remove()
 
 
 def remove_warn(user_id, chat_id):
     with WARN_INSERTION_LOCK:
-        removed = False
-        warned_user = SESSION.query(Warns).get((user_id, str(chat_id)))
+        try:
+            removed = False
+            warned_user = SESSION.query(Warns).get((user_id, str(chat_id)))
 
-        if warned_user and warned_user.num_warns > 0:
-            warned_user.num_warns -= 1
-            warned_user.reasons = warned_user.reasons[:-1]
-            SESSION.add(warned_user)
-            SESSION.commit()
-            removed = True
+            if warned_user and warned_user.num_warns > 0:
+                warned_user.num_warns -= 1
+                warned_user.reasons = list(warned_user.reasons or [])[:-1]
+                SESSION.add(warned_user)
+                SESSION.commit()
+                removed = True
 
-        SESSION.close()
-        return removed
+            return removed
+        finally:
+            SESSION.remove()
 
 
 def reset_warns(user_id, chat_id):
     with WARN_INSERTION_LOCK:
-        warned_user = SESSION.query(Warns).get((user_id, str(chat_id)))
-        if warned_user:
-            warned_user.num_warns = 0
-            warned_user.reasons = []
-
-            SESSION.add(warned_user)
-            SESSION.commit()
-        SESSION.close()
+        try:
+            warned_user = SESSION.query(Warns).get((user_id, str(chat_id)))
+            if warned_user:
+                warned_user.num_warns = 0
+                warned_user.reasons = []
+                SESSION.add(warned_user)
+                SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def get_warns(user_id, chat_id):
@@ -128,39 +131,42 @@ def get_warns(user_id, chat_id):
         user = SESSION.query(Warns).get((user_id, str(chat_id)))
         if not user:
             return None
-        reasons = user.reasons
-        num = user.num_warns
-        return num, reasons
+        return user.num_warns, list(user.reasons or [])
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def add_warn_filter(chat_id, keyword, reply):
     with WARN_FILTER_INSERTION_LOCK:
-        warn_filt = WarnFilters(str(chat_id), keyword, reply)
+        try:
+            warn_filt = WarnFilters(str(chat_id), keyword, reply)
 
-        if keyword not in WARN_FILTERS.get(str(chat_id), []):
-            WARN_FILTERS[str(chat_id)] = sorted(
-                WARN_FILTERS.get(str(chat_id), []) + [keyword],
-                key=lambda x: (-len(x), x),
-            )
+            if keyword not in WARN_FILTERS.get(str(chat_id), []):
+                WARN_FILTERS[str(chat_id)] = sorted(
+                    WARN_FILTERS.get(str(chat_id), []) + [keyword],
+                    key=lambda x: (-len(x), x),
+                )
 
-        SESSION.merge(warn_filt)  # merge to avoid duplicate key issues
-        SESSION.commit()
+            SESSION.merge(warn_filt)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def remove_warn_filter(chat_id, keyword):
     with WARN_FILTER_INSERTION_LOCK:
-        warn_filt = SESSION.query(WarnFilters).get((str(chat_id), keyword))
-        if warn_filt:
-            if keyword in WARN_FILTERS.get(str(chat_id), []):  # sanity check
-                WARN_FILTERS.get(str(chat_id), []).remove(keyword)
+        try:
+            warn_filt = SESSION.query(WarnFilters).get((str(chat_id), keyword))
+            if warn_filt:
+                if keyword in WARN_FILTERS.get(str(chat_id), []):
+                    WARN_FILTERS.get(str(chat_id), []).remove(keyword)
 
-            SESSION.delete(warn_filt)
-            SESSION.commit()
-            return True
-        SESSION.close()
-        return False
+                SESSION.delete(warn_filt)
+                SESSION.commit()
+                return True
+            return False
+        finally:
+            SESSION.remove()
 
 
 def get_chat_warn_triggers(chat_id):
@@ -170,41 +176,47 @@ def get_chat_warn_triggers(chat_id):
 def get_chat_warn_filters(chat_id):
     try:
         return (
-            SESSION.query(WarnFilters).filter(WarnFilters.chat_id == str(chat_id)).all()
+            SESSION.query(WarnFilters)
+            .filter(WarnFilters.chat_id == str(chat_id))
+            .all()
         )
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def get_warn_filter(chat_id, keyword):
     try:
         return SESSION.query(WarnFilters).get((str(chat_id), keyword))
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def set_warn_limit(chat_id, warn_limit):
     with WARN_SETTINGS_LOCK:
-        curr_setting = SESSION.query(WarnSettings).get(str(chat_id))
-        if not curr_setting:
-            curr_setting = WarnSettings(chat_id, warn_limit=warn_limit)
+        try:
+            curr_setting = SESSION.query(WarnSettings).get(str(chat_id))
+            if not curr_setting:
+                curr_setting = WarnSettings(chat_id, warn_limit=warn_limit)
 
-        curr_setting.warn_limit = warn_limit
-
-        SESSION.add(curr_setting)
-        SESSION.commit()
+            curr_setting.warn_limit = warn_limit
+            SESSION.add(curr_setting)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def set_warn_strength(chat_id, soft_warn):
     with WARN_SETTINGS_LOCK:
-        curr_setting = SESSION.query(WarnSettings).get(str(chat_id))
-        if not curr_setting:
-            curr_setting = WarnSettings(chat_id, soft_warn=soft_warn)
+        try:
+            curr_setting = SESSION.query(WarnSettings).get(str(chat_id))
+            if not curr_setting:
+                curr_setting = WarnSettings(chat_id, soft_warn=soft_warn)
 
-        curr_setting.soft_warn = soft_warn
-
-        SESSION.add(curr_setting)
-        SESSION.commit()
+            curr_setting.soft_warn = soft_warn
+            SESSION.add(curr_setting)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def get_warn_setting(chat_id):
@@ -212,32 +224,30 @@ def get_warn_setting(chat_id):
         setting = SESSION.query(WarnSettings).get(str(chat_id))
         if setting:
             return setting.warn_limit, setting.soft_warn
-        else:
-            return 3, False
-
+        return 3, False
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_warns():
     try:
         return SESSION.query(func.sum(Warns.num_warns)).scalar() or 0
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_warn_chats():
     try:
         return SESSION.query(func.count(distinct(Warns.chat_id))).scalar()
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_warn_filters():
     try:
         return SESSION.query(WarnFilters).count()
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_warn_chat_filters(chat_id):
@@ -248,21 +258,21 @@ def num_warn_chat_filters(chat_id):
             .count()
         )
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_warn_filter_chats():
     try:
         return SESSION.query(func.count(distinct(WarnFilters.chat_id))).scalar()
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def __load_chat_warn_filters():
     global WARN_FILTERS
     try:
         chats = SESSION.query(WarnFilters.chat_id).distinct().all()
-        for (chat_id,) in chats:  # remove tuple by ( ,)
+        for (chat_id,) in chats:
             WARN_FILTERS[chat_id] = []
 
         all_filters = SESSION.query(WarnFilters).all()
@@ -273,43 +283,51 @@ def __load_chat_warn_filters():
             x: sorted(set(y), key=lambda i: (-len(i), i))
             for x, y in WARN_FILTERS.items()
         }
-
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def migrate_chat(old_chat_id, new_chat_id):
     with WARN_INSERTION_LOCK:
-        chat_notes = (
-            SESSION.query(Warns).filter(Warns.chat_id == str(old_chat_id)).all()
-        )
-        for note in chat_notes:
-            note.chat_id = str(new_chat_id)
-        SESSION.commit()
+        try:
+            chat_notes = (
+                SESSION.query(Warns).filter(Warns.chat_id == str(old_chat_id)).all()
+            )
+            for note in chat_notes:
+                note.chat_id = str(new_chat_id)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
     with WARN_FILTER_INSERTION_LOCK:
-        chat_filters = (
-            SESSION.query(WarnFilters)
-            .filter(WarnFilters.chat_id == str(old_chat_id))
-            .all()
-        )
-        for filt in chat_filters:
-            filt.chat_id = str(new_chat_id)
-        SESSION.commit()
-        old_warn_filt = WARN_FILTERS.get(str(old_chat_id))
-        if old_warn_filt is not None:
-            WARN_FILTERS[str(new_chat_id)] = old_warn_filt
-            del WARN_FILTERS[str(old_chat_id)]
+        try:
+            chat_filters = (
+                SESSION.query(WarnFilters)
+                .filter(WarnFilters.chat_id == str(old_chat_id))
+                .all()
+            )
+            for filt in chat_filters:
+                filt.chat_id = str(new_chat_id)
+            SESSION.commit()
+            old_warn_filt = WARN_FILTERS.get(str(old_chat_id))
+            if old_warn_filt is not None:
+                WARN_FILTERS[str(new_chat_id)] = old_warn_filt
+                del WARN_FILTERS[str(old_chat_id)]
+        finally:
+            SESSION.remove()
 
     with WARN_SETTINGS_LOCK:
-        chat_settings = (
-            SESSION.query(WarnSettings)
-            .filter(WarnSettings.chat_id == str(old_chat_id))
-            .all()
-        )
-        for setting in chat_settings:
-            setting.chat_id = str(new_chat_id)
-        SESSION.commit()
+        try:
+            chat_settings = (
+                SESSION.query(WarnSettings)
+                .filter(WarnSettings.chat_id == str(old_chat_id))
+                .all()
+            )
+            for setting in chat_settings:
+                setting.chat_id = str(new_chat_id)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 __load_chat_warn_filters()
