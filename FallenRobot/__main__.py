@@ -36,6 +36,8 @@ import FallenRobot.modules.sql.users_sql as sql
 from FallenRobot import (
     BOT_NAME,
     BOT_USERNAME,
+    DEV_USERS,
+    DRAGONS,
     LOGGER,
     OWNER_ID,
     START_IMG,
@@ -47,7 +49,7 @@ from FallenRobot import (
 )
 from FallenRobot.modules import ALL_MODULES
 from FallenRobot.modules.helper_funcs.chat_status import is_user_admin
-from FallenRobot.modules.helper_funcs.misc import paginate_modules
+from FallenRobot.modules.helper_funcs.misc import EqInlineKeyboardButton, paginate_modules
 
 
 def get_readable_time(seconds: int) -> str:
@@ -75,13 +77,60 @@ def get_readable_time(seconds: int) -> str:
     return ping_time
 
 
+def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
+    """Kiểm tra user_id có phải là Admin/Creator của ít nhất một nhóm bot đang quản lý không."""
+    if user_id == OWNER_ID or user_id in DRAGONS or user_id in DEV_USERS:
+        return True
+
+    try:
+        all_chats = sql.get_all_chats()
+    except Exception:
+        all_chats = []
+
+    for chat_row in all_chats:
+        try:
+            cid = int(chat_row.chat_id)
+            if cid >= 0:
+                continue
+            chat_obj = bot.get_chat(cid)
+            if is_user_admin(chat_obj, user_id):
+                return True
+        except Exception:
+            continue
+
+    return False
+
+
 def build_help_keyboard(page_num: int):
-    keyboard = paginate_modules(page_num, HELPABLE, "help")
+    # Tạo bản sao dict hiển thị và gộp các module game thành 1 nút duy nhất "Games"
+    display_dict = dict(HELPABLE)
+    if GAME_MODULES or "games" not in display_dict:
+        dummy_games = type("GamesMenuEntry", (), {"__mod_name__": "Games"})()
+        display_dict["games"] = dummy_games
+
+    keyboard = paginate_modules(page_num, display_dict, "help")
     for row in keyboard:
         for btn in row:
             if "HOME" in btn.text.upper():
                 btn.text = "• Trang Chủ •"
+            elif btn.callback_data == "help_module(games)":
+                btn.callback_data = "help_games"
     return InlineKeyboardMarkup(keyboard)
+
+
+def build_games_menu_keyboard() -> InlineKeyboardMarkup:
+    game_buttons = sorted(
+        [
+            EqInlineKeyboardButton(
+                mod.__mod_name__,
+                callback_data=f"help_gamemod({mod_key})",
+            )
+            for mod_key, mod in GAME_MODULES.items()
+        ]
+    )
+    rows = [game_buttons[i : i + 2] for i in range(0, len(game_buttons), 2)]
+    rows.append([InlineKeyboardButton(text="◁ Quay lại", callback_data="help_back")])
+    return InlineKeyboardMarkup(rows)
 
 
 PM_START_TEXT = "Xin chào, rất hân hạnh được làm việc cùng bạn"
@@ -101,12 +150,19 @@ HELP_STRINGS = f"""
 IMPORTED = {}
 MIGRATEABLE = []
 HELPABLE = {}
+GAME_MODULES = {}
 STATS = []
 USER_INFO = []
 DATA_IMPORT = []
 DATA_EXPORT = []
 CHAT_SETTINGS = {}
 USER_SETTINGS = {}
+
+# Danh sách tên file module thuộc nhóm Games (sẽ gom vào nút "Games" trong /help)
+GAME_MODULE_FILES = {
+    "werewolf",
+    "masoi",
+}
 
 # Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh
 HIDDEN_HELP = [
@@ -167,6 +223,7 @@ CUSTOM_MOD_NAMES = {
     "tagall": "Tag All",
     "warns": "Warns",
     "welcome": "Welcome",
+    "werewolf": "Ma Sói",
 }
 
 if not IMPORTED:
@@ -199,7 +256,14 @@ if not IMPORTED:
             and imported_module.__help__
             and module_name.lower() not in HIDDEN_HELP
         ):
-            HELPABLE[imported_module.__mod_name__.lower()] = imported_module
+            is_game = (
+                module_name.lower() in GAME_MODULE_FILES
+                or getattr(imported_module, "__is_game__", False)
+            )
+            if is_game:
+                GAME_MODULES[imported_module.__mod_name__.lower()] = imported_module
+            else:
+                HELPABLE[imported_module.__mod_name__.lower()] = imported_module
 
         if hasattr(imported_module, "__migrate__"):
             MIGRATEABLE.append(imported_module)
@@ -236,21 +300,34 @@ def send_help(chat_id, text, keyboard=None):
 
 
 def start(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
     args = context.args
     uptime = get_readable_time((time.time() - StartTime))
-    if update.effective_chat.type == "private":
+
+    if not chat or not user:
+        return
+
+    if chat.type == "private":
+        # Tính năng 2: Chỉ Admin của nhóm mới được dùng /start ở chat riêng
+        if not _is_any_group_admin(context.bot, user.id):
+            update.effective_message.reply_text("Bạn đã là thành viên nhóm Nơi Lạnh Nhì")
+            return
+
         if len(args) >= 1:
             if args[0].lower() == "help":
-                send_help(update.effective_chat.id, HELP_STRINGS)
+                send_help(chat.id, HELP_STRINGS)
             elif args[0].lower().startswith("ghelp_"):
                 mod = args[0].lower().split("_", 1)[1]
-                if not HELPABLE.get(mod, False):
+                target_mod = HELPABLE.get(mod) or GAME_MODULES.get(mod)
+                if not target_mod:
                     return
+                back_cb = "help_games" if mod in GAME_MODULES else "help_back"
                 send_help(
-                    update.effective_chat.id,
-                    HELPABLE[mod].__help__,
+                    chat.id,
+                    target_mod.__help__,
                     InlineKeyboardMarkup(
-                        [[InlineKeyboardButton(text="◁ Quay lại", callback_data="help_back")]]
+                        [[InlineKeyboardButton(text="◁ Quay lại", callback_data=back_cb)]]
                     ),
                 )
 
@@ -260,12 +337,12 @@ def start(update: Update, context: CallbackContext):
                     extras_mod.markdown_help_sender(update)
             elif args[0].lower().startswith("stngs_"):
                 match = re.match("stngs_(.*)", args[0].lower())
-                chat = dispatcher.bot.getChat(match.group(1))
+                target_chat = dispatcher.bot.getChat(match.group(1))
 
-                if is_user_admin(chat, update.effective_user.id):
-                    send_settings(match.group(1), update.effective_user.id, False)
+                if is_user_admin(target_chat, user.id):
+                    send_settings(match.group(1), user.id, False)
                 else:
-                    send_settings(match.group(1), update.effective_user.id, True)
+                    send_settings(match.group(1), user.id, True)
 
             elif args[0][1:].isdigit() and "rules" in IMPORTED:
                 IMPORTED["rules"].send_rules(update, args[0], from_pm=True)
@@ -278,6 +355,10 @@ def start(update: Update, context: CallbackContext):
                 timeout=60,
             )
     else:
+        # Tính năng 3: Bỏ qua hoàn toàn nếu người dùng không phải Admin trong nhóm
+        if not is_user_admin(chat, user.id):
+            return
+
         update.effective_message.reply_text(
             f"Đã bị bóc lột {uptime}",
             parse_mode=ParseMode.HTML,
@@ -336,13 +417,59 @@ def error_callback(update: Update, context: CallbackContext):
 
 def help_button(update, context):
     query = update.callback_query
+    user = update.effective_user
+
+    if user and not _is_any_group_admin(context.bot, user.id):
+        context.bot.answer_callback_query(
+            query.id, "Bạn đã là thành viên nhóm Nơi Lạnh Nhì", show_alert=True
+        )
+        return
+
     mod_match = re.match(r"help_module\((.+?)\)", query.data)
+    gamemod_match = re.match(r"help_gamemod\((.+?)\)", query.data)
+    games_menu_match = query.data == "help_games"
     prev_match = re.match(r"help_prev\((.+?)\)", query.data)
     next_match = re.match(r"help_next\((.+?)\)", query.data)
     back_match = re.match(r"help_back", query.data)
 
     try:
-        if mod_match:
+        if games_menu_match:
+            if not GAME_MODULES:
+                text = (
+                    "🎮 *Danh sách Games*\n\n"
+                    "Hiện chưa có module trò chơi nào được kích hoạt."
+                )
+            else:
+                text = (
+                    "🎮 *Danh sách Games*\n\n"
+                    "Chọn một trò chơi bên dưới để xem hướng dẫn luật chơi và các lệnh:"
+                )
+            query.message.edit_text(
+                text=text,
+                parse_mode=ParseMode.MARKDOWN,
+                disable_web_page_preview=True,
+                reply_markup=build_games_menu_keyboard(),
+            )
+
+        elif gamemod_match:
+            module = gamemod_match.group(1)
+            if module in GAME_MODULES:
+                text = (
+                    "🎮 *Hướng dẫn trò chơi {}* :\n".format(
+                        GAME_MODULES[module].__mod_name__
+                    )
+                    + GAME_MODULES[module].__help__
+                )
+                query.message.edit_text(
+                    text=text,
+                    parse_mode=ParseMode.MARKDOWN,
+                    disable_web_page_preview=True,
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton(text="◁ Quay lại", callback_data="help_games")]]
+                    ),
+                )
+
+        elif mod_match:
             module = mod_match.group(1)
             text = (
                 "» *Danh sách lệnh hiện có cho mục* *{}* :\n".format(
@@ -511,9 +638,16 @@ và sử dụng cơ sở dữ liệu [SQLAlchemy](https://www.sqlalchemy.org) c�
 
 def get_help(update: Update, context: CallbackContext):
     chat = update.effective_chat
+    user = update.effective_user
     args = update.effective_message.text.split(None, 1)
 
+    if not chat or not user:
+        return
+
+    # Tính năng 3: Bỏ qua hoàn toàn nếu người dùng không phải Admin khi gọi /help ở nhóm
     if chat.type != chat.PRIVATE:
+        if not is_user_admin(chat, user.id):
+            return
         update.effective_message.reply_text(
             "Vui lòng sử dụng lệnh ở chat cá nhân"
         )
@@ -523,23 +657,52 @@ def get_help(update: Update, context: CallbackContext):
             pass
         return
 
-    if len(args) >= 2 and any(args[1].lower() == x for x in HELPABLE):
-        module = args[1].lower()
-        text = (
-            "Đây là hướng dẫn chi tiết cho module *{}*:\n".format(
-                HELPABLE[module].__mod_name__
+    # Tính năng 2: Chỉ Admin của nhóm mới được dùng /help ở chat riêng
+    if not _is_any_group_admin(context.bot, user.id):
+        update.effective_message.reply_text("Bạn đã là thành viên nhóm Nơi Lạnh Nhì")
+        return
+
+    if len(args) >= 2:
+        query_name = args[1].lower()
+        if query_name == "games":
+            text = (
+                "🎮 *Danh sách Games*\n\n"
+                "Chọn một trò chơi bên dưới để xem hướng dẫn luật chơi và các lệnh:"
             )
-            + HELPABLE[module].__help__
-        )
-        send_help(
-            chat.id,
-            text,
-            InlineKeyboardMarkup(
-                [[InlineKeyboardButton(text="◁ Quay lại", callback_data="help_back")]]
-            ),
-        )
-    else:
-        send_help(chat.id, HELP_STRINGS)
+            send_help(chat.id, text, build_games_menu_keyboard())
+            return
+        if query_name in GAME_MODULES:
+            text = (
+                "🎮 *Hướng dẫn trò chơi {}*:\n".format(
+                    GAME_MODULES[query_name].__mod_name__
+                )
+                + GAME_MODULES[query_name].__help__
+            )
+            send_help(
+                chat.id,
+                text,
+                InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(text="◁ Quay lại", callback_data="help_games")]]
+                ),
+            )
+            return
+        if query_name in HELPABLE:
+            text = (
+                "Đây là hướng dẫn chi tiết cho module *{}*:\n".format(
+                    HELPABLE[query_name].__mod_name__
+                )
+                + HELPABLE[query_name].__help__
+            )
+            send_help(
+                chat.id,
+                text,
+                InlineKeyboardMarkup(
+                    [[InlineKeyboardButton(text="◁ Quay lại", callback_data="help_back")]]
+                ),
+            )
+            return
+
+    send_help(chat.id, HELP_STRINGS)
 
 
 def send_settings(chat_id, user_id, user=False):
@@ -721,8 +884,8 @@ def migrate_chats(update: Update, context: CallbackContext):
 # ==============================================================================
 # TỰ ĐỘNG XÓA LỆNH CŨ CỦA TỪNG ADMIN NẾU DÙNG LỆNH THỨ 2 TRONG VÒNG 5 PHÚT (300s)
 # ==============================================================================
-ADMIN_LAST_CMD = {}  # {(chat_id, user_id): (message_id, timestamp)}
-ADMIN_CMD_WINDOW_SECONDS = 300  # 5 phút
+ADMIN_LAST_CMD = {}
+ADMIN_CMD_WINDOW_SECONDS = 300
 MAX_ADMIN_CMD_ENTRIES = 5000
 
 
@@ -1040,5 +1203,4 @@ def main():
 
 if __name__ == "__main__":
     LOGGER.info("Successfully loaded modules: " + str(ALL_MODULES))
-    # Đã tắt Telethon & Pyrogram để tiết kiệm ~130MB RAM trên Render
     main()
