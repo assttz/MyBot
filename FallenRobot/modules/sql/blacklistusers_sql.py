@@ -11,7 +11,7 @@ class BlacklistUsers(BASE):
     reason = Column(UnicodeText)
 
     def __init__(self, user_id, reason=None):
-        self.user_id = user_id
+        self.user_id = str(user_id)
         self.reason = reason
 
 
@@ -23,39 +23,45 @@ BLACKLIST_USERS = set()
 
 def blacklist_user(user_id, reason=None):
     with BLACKLIST_LOCK:
-        user = SESSION.query(BlacklistUsers).get(str(user_id))
-        if not user:
-            user = BlacklistUsers(str(user_id), reason)
-        else:
-            user.reason = reason
+        try:
+            user = SESSION.query(BlacklistUsers).get(str(user_id))
+            if not user:
+                user = BlacklistUsers(str(user_id), reason)
+            else:
+                user.reason = reason
 
-        SESSION.add(user)
-        SESSION.commit()
+            SESSION.add(user)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
         __load_blacklist_userid_list()
 
 
 def unblacklist_user(user_id):
     with BLACKLIST_LOCK:
-        user = SESSION.query(BlacklistUsers).get(str(user_id))
-        if user:
-            SESSION.delete(user)
+        try:
+            user = SESSION.query(BlacklistUsers).get(str(user_id))
+            if user:
+                SESSION.delete(user)
 
-        SESSION.commit()
+            SESSION.commit()
+        finally:
+            SESSION.remove()
         __load_blacklist_userid_list()
 
 
 def get_reason(user_id):
-    user = SESSION.query(BlacklistUsers).get(str(user_id))
-    rep = ""
-    if user:
-        rep = user.reason
-
-    SESSION.close()
-    return rep
+    try:
+        user = SESSION.query(BlacklistUsers).get(str(user_id))
+        if user:
+            return user.reason or ""
+        return ""
+    finally:
+        SESSION.remove()
 
 
 def is_user_blacklisted(user_id):
-    return user_id in BLACKLIST_USERS
+    return int(user_id) in BLACKLIST_USERS
 
 
 def __load_blacklist_userid_list():
@@ -63,7 +69,7 @@ def __load_blacklist_userid_list():
     try:
         BLACKLIST_USERS = {int(x.user_id) for x in SESSION.query(BlacklistUsers).all()}
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 __load_blacklist_userid_list()
