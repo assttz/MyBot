@@ -3,7 +3,7 @@ from threading import RLock
 from time import perf_counter
 
 from cachetools import TTLCache
-from telegram import Chat, ChatMember, ParseMode, Update
+from telegram import Bot, Chat, ChatMember, ParseMode, Update
 from telegram.ext import CallbackContext
 
 from FallenRobot import (
@@ -17,9 +17,68 @@ from FallenRobot import (
     dispatcher,
 )
 
-# Lưu danh sách quản trị viên vào bộ nhớ tạm trong 10 phút.
+# ==============================================================================
+# BỘ NHỚ ĐỆM API TELEGRAM (TTL CACHE GIỚI HẠN CỨNG CHỐNG TRÀN RAM)
+# ==============================================================================
+# Lưu danh sách ID quản trị viên vào bộ nhớ tạm trong 10 phút.
 ADMIN_CACHE = TTLCache(maxsize=512, ttl=60 * 10, timer=perf_counter)
+# Lưu đối tượng ChatMember của từng (chat_id, user_id) trong 2 phút để tránh gọi get_member lặp lại.
+MEMBER_CACHE = TTLCache(maxsize=2048, ttl=120, timer=perf_counter)
+# Lưu danh sách ChatMember của get_chat_administrators trong 3 phút.
+ADMIN_OBJ_CACHE = TTLCache(maxsize=512, ttl=180, timer=perf_counter)
+
 THREAD_LOCK = RLock()
+
+_orig_chat_get_member = Chat.get_member
+_orig_bot_get_chat_administrators = Bot.get_chat_administrators
+
+
+def _cached_chat_get_member(self, user_id, *args, **kwargs):
+    if args or kwargs or not isinstance(self.id, int) or self.id >= 0:
+        return _orig_chat_get_member(self, user_id, *args, **kwargs)
+
+    key = (self.id, int(user_id))
+    with THREAD_LOCK:
+        cached = MEMBER_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+    member = _orig_chat_get_member(self, user_id)
+    with THREAD_LOCK:
+        MEMBER_CACHE[key] = member
+    return member
+
+
+def _cached_bot_get_chat_administrators(self, chat_id, *args, **kwargs):
+    if args or kwargs or not isinstance(chat_id, int) or chat_id >= 0:
+        return _orig_bot_get_chat_administrators(self, chat_id, *args, **kwargs)
+
+    with THREAD_LOCK:
+        cached = ADMIN_OBJ_CACHE.get(chat_id)
+        if cached is not None:
+            return cached
+
+    admins = _orig_bot_get_chat_administrators(self, chat_id)
+    with THREAD_LOCK:
+        ADMIN_OBJ_CACHE[chat_id] = admins
+        ADMIN_CACHE[chat_id] = [x.user.id for x in admins if x.user]
+        for adm in admins:
+            if adm.user:
+                MEMBER_CACHE[(chat_id, adm.user.id)] = adm
+    return admins
+
+
+def invalidate_chat_member_cache(chat_id: int, user_id: int = None):
+    """Xóa cache khi quyền hạn thành viên trong nhóm vừa thay đổi (promote/demote/ban/kick)."""
+    with THREAD_LOCK:
+        if user_id is not None:
+            MEMBER_CACHE.pop((chat_id, int(user_id)), None)
+        ADMIN_CACHE.pop(chat_id, None)
+        ADMIN_OBJ_CACHE.pop(chat_id, None)
+
+
+Chat.get_member = _cached_chat_get_member
+Bot.get_chat_administrators = _cached_bot_get_chat_administrators
 
 
 def is_whitelist_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
@@ -48,11 +107,13 @@ def is_user_admin(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
             try:
                 return user_id in ADMIN_CACHE[chat.id]
             except KeyError:
-                chat_admins = dispatcher.bot.getChatAdministrators(chat.id)
-                admin_list = [x.user.id for x in chat_admins]
-                ADMIN_CACHE[chat.id] = admin_list
+                pass
 
-                return user_id in admin_list
+        chat_admins = dispatcher.bot.get_chat_administrators(chat.id)
+        admin_list = [x.user.id for x in chat_admins if x.user]
+        with THREAD_LOCK:
+            ADMIN_CACHE[chat.id] = admin_list
+        return user_id in admin_list
     else:
         return member.status in ("administrator", "creator")
 
@@ -68,7 +129,7 @@ def is_bot_admin(chat: Chat, bot_id: int, bot_member: ChatMember = None) -> bool
 
 
 def can_delete(chat: Chat, bot_id: int) -> bool:
-    return chat.get_member(bot_id).can_delete_messages
+    return bool(chat.get_member(bot_id).can_delete_messages)
 
 
 def is_user_ban_protected(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
