@@ -1,4 +1,3 @@
-# Note: chat_id's are stored as strings because the int is too large to be stored in a PSQL database.
 import threading
 
 from sqlalchemy import BigInteger, Boolean, Column, String, UnicodeText, distinct, func
@@ -18,7 +17,7 @@ class Notes(BASE):
     msgtype = Column(BigInteger, default=Types.BUTTON_TEXT.value)
 
     def __init__(self, chat_id, name, value, msgtype, file=None):
-        self.chat_id = str(chat_id)  # ensure string
+        self.chat_id = str(chat_id)
         self.name = name
         self.value = value
         self.msgtype = msgtype
@@ -57,24 +56,32 @@ def add_note_to_db(chat_id, note_name, note_data, msgtype, buttons=None, file=No
         buttons = []
 
     with NOTES_INSERTION_LOCK:
-        prev = SESSION.query(Notes).get((str(chat_id), note_name))
-        if prev:
-            with BUTTONS_INSERTION_LOCK:
-                prev_buttons = (
-                    SESSION.query(Buttons)
-                    .filter(
-                        Buttons.chat_id == str(chat_id), Buttons.note_name == note_name
+        try:
+            prev = SESSION.query(Notes).get((str(chat_id), note_name))
+            if prev:
+                with BUTTONS_INSERTION_LOCK:
+                    prev_buttons = (
+                        SESSION.query(Buttons)
+                        .filter(
+                            Buttons.chat_id == str(chat_id),
+                            Buttons.note_name == note_name,
+                        )
+                        .all()
                     )
-                    .all()
-                )
-                for btn in prev_buttons:
-                    SESSION.delete(btn)
-            SESSION.delete(prev)
-        note = Notes(
-            str(chat_id), note_name, note_data or "", msgtype=msgtype.value, file=file
-        )
-        SESSION.add(note)
-        SESSION.commit()
+                    for btn in prev_buttons:
+                        SESSION.delete(btn)
+                SESSION.delete(prev)
+            note = Notes(
+                str(chat_id),
+                note_name,
+                note_data or "",
+                msgtype=msgtype.value,
+                file=file,
+            )
+            SESSION.add(note)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
     for b_name, url, same_line in buttons:
         add_note_button_to_db(chat_id, note_name, b_name, url, same_line)
@@ -88,35 +95,38 @@ def get_note(chat_id, note_name):
             .first()
         )
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def rm_note(chat_id, note_name):
     with NOTES_INSERTION_LOCK:
-        note = (
-            SESSION.query(Notes)
-            .filter(func.lower(Notes.name) == note_name, Notes.chat_id == str(chat_id))
-            .first()
-        )
-        if note:
-            with BUTTONS_INSERTION_LOCK:
-                buttons = (
-                    SESSION.query(Buttons)
-                    .filter(
-                        Buttons.chat_id == str(chat_id), Buttons.note_name == note_name
-                    )
-                    .all()
+        try:
+            note = (
+                SESSION.query(Notes)
+                .filter(
+                    func.lower(Notes.name) == note_name, Notes.chat_id == str(chat_id)
                 )
-                for btn in buttons:
-                    SESSION.delete(btn)
+                .first()
+            )
+            if note:
+                with BUTTONS_INSERTION_LOCK:
+                    buttons = (
+                        SESSION.query(Buttons)
+                        .filter(
+                            Buttons.chat_id == str(chat_id),
+                            Buttons.note_name == note_name,
+                        )
+                        .all()
+                    )
+                    for btn in buttons:
+                        SESSION.delete(btn)
 
-            SESSION.delete(note)
-            SESSION.commit()
-            return True
-
-        else:
-            SESSION.close()
+                SESSION.delete(note)
+                SESSION.commit()
+                return True
             return False
+        finally:
+            SESSION.remove()
 
 
 def get_all_chat_notes(chat_id):
@@ -128,14 +138,17 @@ def get_all_chat_notes(chat_id):
             .all()
         )
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def add_note_button_to_db(chat_id, note_name, b_name, url, same_line):
     with BUTTONS_INSERTION_LOCK:
-        button = Buttons(chat_id, note_name, b_name, url, same_line)
-        SESSION.add(button)
-        SESSION.commit()
+        try:
+            button = Buttons(chat_id, note_name, b_name, url, same_line)
+            SESSION.add(button)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def get_buttons(chat_id, note_name):
@@ -147,36 +160,41 @@ def get_buttons(chat_id, note_name):
             .all()
         )
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_notes():
     try:
         return SESSION.query(Notes).count()
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def num_chats():
     try:
         return SESSION.query(func.count(distinct(Notes.chat_id))).scalar()
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 def migrate_chat(old_chat_id, new_chat_id):
     with NOTES_INSERTION_LOCK:
-        chat_notes = (
-            SESSION.query(Notes).filter(Notes.chat_id == str(old_chat_id)).all()
-        )
-        for note in chat_notes:
-            note.chat_id = str(new_chat_id)
-
-        with BUTTONS_INSERTION_LOCK:
-            chat_buttons = (
-                SESSION.query(Buttons).filter(Buttons.chat_id == str(old_chat_id)).all()
+        try:
+            chat_notes = (
+                SESSION.query(Notes).filter(Notes.chat_id == str(old_chat_id)).all()
             )
-            for btn in chat_buttons:
-                btn.chat_id = str(new_chat_id)
+            for note in chat_notes:
+                note.chat_id = str(new_chat_id)
 
-        SESSION.commit()
+            with BUTTONS_INSERTION_LOCK:
+                chat_buttons = (
+                    SESSION.query(Buttons)
+                    .filter(Buttons.chat_id == str(old_chat_id))
+                    .all()
+                )
+                for btn in chat_buttons:
+                    btn.chat_id = str(new_chat_id)
+
+            SESSION.commit()
+        finally:
+            SESSION.remove()
