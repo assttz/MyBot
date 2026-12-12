@@ -13,7 +13,7 @@ class AFK(BASE):
     reason = Column(UnicodeText)
 
     def __init__(self, user_id, reason="", is_afk=True):
-        self.user_id = user_id
+        self.user_id = int(user_id)
         self.reason = reason
         self.is_afk = is_afk
 
@@ -24,69 +24,88 @@ class AFK(BASE):
 AFK.__table__.create(checkfirst=True)
 INSERTION_LOCK = threading.RLock()
 
+# {user_id_int: reason_str} - Cache trạng thái AFK đang bật trực tiếp trên RAM
 AFK_USERS = {}
 
 
 def is_afk(user_id):
-    return user_id in AFK_USERS
+    return int(user_id) in AFK_USERS
 
 
 def check_afk_status(user_id):
-    try:
-        return SESSION.query(AFK).get(user_id)
-    finally:
-        SESSION.close()
+    uid = int(user_id)
+    if uid in AFK_USERS:
+        return AFK(uid, reason=AFK_USERS[uid], is_afk=True)
+    return None
 
 
 def set_afk(user_id, reason=""):
+    uid = int(user_id)
     with INSERTION_LOCK:
-        curr = SESSION.query(AFK).get(user_id)
-        if not curr:
-            curr = AFK(user_id, reason, True)
-        else:
-            curr.is_afk = True
+        try:
+            curr = SESSION.query(AFK).get(uid)
+            if not curr:
+                curr = AFK(uid, reason, True)
+            else:
+                curr.is_afk = True
+                curr.reason = reason
 
-        AFK_USERS[user_id] = reason
-
-        SESSION.add(curr)
-        SESSION.commit()
+            AFK_USERS[uid] = reason
+            SESSION.add(curr)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def rm_afk(user_id):
-    with INSERTION_LOCK:
-        curr = SESSION.query(AFK).get(user_id)
-        if curr:
-            if user_id in AFK_USERS:  # sanity check
-                del AFK_USERS[user_id]
-
-            SESSION.delete(curr)
-            SESSION.commit()
-            return True
-
-        SESSION.close()
+    uid = int(user_id)
+    # Kiểm tra nhanh trên RAM trước; nếu không AFK thì thoát ngay không chạm DB
+    if uid not in AFK_USERS:
         return False
+
+    with INSERTION_LOCK:
+        AFK_USERS.pop(uid, None)
+        try:
+            curr = SESSION.query(AFK).get(uid)
+            if curr:
+                SESSION.delete(curr)
+                SESSION.commit()
+                return True
+            SESSION.close()
+            return True
+        finally:
+            SESSION.remove()
 
 
 def toggle_afk(user_id, reason=""):
+    uid = int(user_id)
     with INSERTION_LOCK:
-        curr = SESSION.query(AFK).get(user_id)
-        if not curr:
-            curr = AFK(user_id, reason, True)
-        elif curr.is_afk:
-            curr.is_afk = False
-        elif not curr.is_afk:
-            curr.is_afk = True
-        SESSION.add(curr)
-        SESSION.commit()
+        try:
+            curr = SESSION.query(AFK).get(uid)
+            if not curr:
+                curr = AFK(uid, reason, True)
+                AFK_USERS[uid] = reason
+            elif curr.is_afk:
+                curr.is_afk = False
+                AFK_USERS.pop(uid, None)
+            elif not curr.is_afk:
+                curr.is_afk = True
+                curr.reason = reason
+                AFK_USERS[uid] = reason
+
+            SESSION.add(curr)
+            SESSION.commit()
+        finally:
+            SESSION.remove()
 
 
 def __load_afk_users():
     global AFK_USERS
     try:
         all_afk = SESSION.query(AFK).all()
-        AFK_USERS = {user.user_id: user.reason for user in all_afk if user.is_afk}
+        AFK_USERS = {int(user.user_id): (user.reason or "") for user in all_afk if user.is_afk}
     finally:
-        SESSION.close()
+        SESSION.remove()
 
 
 __load_afk_users()
