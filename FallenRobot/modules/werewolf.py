@@ -3,7 +3,7 @@ import random
 import re
 import threading
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import psutil
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
@@ -31,6 +31,7 @@ LOBBY_TIMEOUT_SECONDS = 600      # 10 phút chờ mở phòng
 NIGHT_DURATION_SECONDS = 55      # Thời gian hành động ban đêm (giây)
 DISCUSS_DURATION_SECONDS = 45    # Thời gian thảo luận ban ngày (giây)
 VOTE_DURATION_SECONDS = 45       # Thời gian bỏ phiếu treo cổ (giây)
+REMINDER_BEFORE_END_SEC = 15     # Nhắc nhở khi còn 15 giây cuối
 WIN_BONUS_XP = 250               # XP thưởng phe thắng
 PARTICIPATE_XP = 100             # XP thưởng người tham gia
 AUTO_PAUSE_RAM_MB = 430.0        # Tự tạm dừng nếu tiến trình vượt 430MB RAM
@@ -196,7 +197,6 @@ def build_role_deck(num_players: int) -> Tuple[List[str], List[str]]:
     n = max(MIN_PLAYERS, min(MAX_PLAYERS, num_players))
     deck: List[str] = []
 
-    # 1. Tính số lượng Ma Sói theo quy mô bàn
     if n <= 6:
         wolf_count = 1
     elif n <= 10:
@@ -212,7 +212,6 @@ def build_role_deck(num_players: int) -> Tuple[List[str], List[str]]:
     else:
         wolf_count = 7
 
-    # Chọn vai Sói ưu tiên theo độ lớn của bàn
     wolf_pool = ["alpha_wolf", "werewolf"]
     if n >= 8:
         wolf_pool.append("wolf_cub")
@@ -229,7 +228,6 @@ def build_role_deck(num_players: int) -> Tuple[List[str], List[str]]:
 
     deck.extend(wolf_pool[:wolf_count])
 
-    # 2. Các vai trụ cột Phe Dân
     deck.append("seer")
     deck.append("bodyguard")
     if n >= 6:
@@ -237,7 +235,6 @@ def build_role_deck(num_players: int) -> Tuple[List[str], List[str]]:
     if n >= 7:
         deck.append("hunter")
 
-    # 3. Các vai Phe Thứ 3 (mở dần từ 8 người trở lên)
     third_party_candidates = []
     if n >= 8:
         third_party_candidates.append("tanner")
@@ -250,7 +247,6 @@ def build_role_deck(num_players: int) -> Tuple[List[str], List[str]]:
     if n >= 20:
         third_party_candidates.append("thief")
 
-    # 4. Các vai Hỗ trợ & Liên kết Phe Dân
     support_candidates = [
         "elder",
         "silence_mage",
@@ -261,34 +257,29 @@ def build_role_deck(num_players: int) -> Tuple[List[str], List[str]]:
         "little_girl",
     ]
 
-    # Thêm nhóm phe thứ 3 vừa phải
     max_third = 0 if n < 8 else (1 if n < 13 else (2 if n < 18 else 3))
     random.shuffle(third_party_candidates)
     for role in third_party_candidates[:max_third]:
         if len(deck) < n:
             deck.append(role)
 
-    # Thêm Hai Chị Em / Ba Anh Em khi bàn đủ lớn
     if n >= 11 and len(deck) + 2 <= n - 1:
         deck.extend(["two_sisters", "two_sisters"])
     if n >= 16 and len(deck) + 3 <= n - 1:
         deck.extend(["three_brothers", "three_brothers", "three_brothers"])
 
-    # Bổ sung vai hỗ trợ đặc biệt
     random.shuffle(support_candidates)
     for role in support_candidates:
         if len(deck) >= n - max(1, n // 5):
             break
         deck.append(role)
 
-    # Lấp phần còn lại bằng Dân Làng
     while len(deck) < n:
         deck.append("villager")
 
     deck = deck[:n]
     random.shuffle(deck)
 
-    # Nếu có Kẻ Trộm -> chuẩn bị thêm 2 lá bài dư
     extra_cards: List[str] = []
     if "thief" in deck:
         extra_pool = ["villager", "werewolf", "hunter", "bodyguard", "priest", "tanner"]
@@ -307,14 +298,14 @@ class PlayerState:
         self.number = number
         self.role: str = "villager"
         self.alive: bool = True
-        self.infected: bool = False  # Bị Sói Nguyền biến thành Sói
+        self.infected: bool = False
         self.elder_lives: int = 2
-        self.doused: bool = False    # Bị Kẻ Phóng Hỏa tẩm xăng
-        self.charmed: bool = False   # Bị Kẻ Thổi Sáo thôi miên
-        self.silenced_day: int = 0   # Ngày bị khóa miệng
+        self.doused: bool = False
+        self.charmed: bool = False
+        self.silenced_day: int = 0
         self.lover_id: Optional[int] = None
         self.hunter_target: Optional[int] = None
-        self.actions_done: int = 0   # Đếm đóng góp để chọn MVP ván VIP
+        self.actions_done: int = 0
 
     @property
     def is_wolf_team(self) -> bool:
@@ -331,16 +322,19 @@ class WerewolfGame:
 
         self.phase: str = "LOBBY"  # LOBBY, NIGHT, DAY_DISCUSS, DAY_VOTE, PAUSED, ENDED
         self.paused_from_phase: Optional[str] = None
+        self.phase_end_ts: float = 0.0
         self.day_count: int = 0
         self.lobby_msg_id: Optional[int] = None
+        self.vote_board_msg_id: Optional[int] = None
+        self.last_vote_edit_ts: float = 0.0
 
         self.players: Dict[int, PlayerState] = {}
-        self.player_order: List[int] = []  # Lưu thứ tự tham gia để đánh số 1..N
+        self.player_order: List[int] = []
 
         # Tài nguyên dùng 1 lần / trạng thái theo ván
         self.extra_thief_cards: List[str] = []
-        self.village_powers_lost: bool = False  # True nếu Già Làng bị Dân giết nhầm
-        self.wolf_cub_rage_night: int = 0       # Đêm được cắn 2 người
+        self.village_powers_lost: bool = False
+        self.wolf_cub_rage_night: int = 0
         self.last_guard_target: Optional[int] = None
         self.witch_heal_used: bool = False
         self.witch_poison_used: bool = False
@@ -349,9 +343,10 @@ class WerewolfGame:
         self.troublemaker_used: bool = False
         self.troublemaker_active_day: int = 0
         self.cupid_linked: bool = False
-        self.lovers_independent: bool = False   # True nếu 1 Sói + 1 Dân
+        self.lovers_independent: bool = False
 
         # Dữ liệu hành động của Đêm hiện tại
+        self.night_pending_actors: set = set()
         self.wolf_votes: Dict[int, int] = {}
         self.wolf_infect_choice: bool = False
         self.guard_target: Optional[int] = None
@@ -363,12 +358,12 @@ class WerewolfGame:
         self.priest_target: Optional[int] = None
         self.white_wolf_target: Optional[int] = None
         self.piper_targets: List[int] = []
-        self.arsonist_action: Optional[Tuple[str, Optional[int]]] = None  # ("douse", uid) | ("burn", None)
+        self.arsonist_action: Optional[Tuple[str, Optional[int]]] = None
         self.little_girl_peek: bool = False
         self.cupid_picks: List[int] = []
 
         # Dữ liệu bỏ phiếu Ban Ngày
-        self.day_votes: Dict[int, int] = {}  # {voter_id: target_id}
+        self.day_votes: Dict[int, int] = {}
 
     def alive_players(self) -> List[PlayerState]:
         return [self.players[uid] for uid in self.player_order if self.players[uid].alive]
@@ -379,6 +374,7 @@ class WerewolfGame:
         return None
 
     def clear_night_actions(self):
+        self.night_pending_actors.clear()
         self.wolf_votes.clear()
         self.wolf_infect_choice = False
         self.guard_target = None
@@ -400,7 +396,7 @@ ACTIVE_GAMES: Dict[int, WerewolfGame] = {}
 
 
 # ==============================================================================
-# TIỆN ÍCH HỖ TRỢ (RAM CHECK, XP, TAG ẨN, DỌN JOB)
+# TIỆN ÍCH HỖ TRỢ (RAM CHECK, XP, TAG ẨN, DỌN JOB, BẢNG VOTE)
 # ==============================================================================
 def _check_ram_overload() -> Tuple[bool, float]:
     try:
@@ -425,7 +421,7 @@ def _schedule_job(chat_id: int, name_suffix: str, delay: float, callback):
     if jq:
         jq.run_once(
             callback,
-            when=delay,
+            when=max(1.0, delay),
             context={"chat_id": chat_id},
             name=f"ww_{chat_id}_{name_suffix}",
         )
@@ -522,9 +518,120 @@ def _update_lobby_message(bot, game: WerewolfGame):
         pass
 
 
+def _build_vote_board_text(game: WerewolfGame) -> str:
+    """Tạo nội dung Bảng Bỏ Phiếu hiển thị thời gian còn lại, danh sách đã vote & chưa vote."""
+    alive = game.alive_players()
+    rem_sec = max(0, int(game.phase_end_ts - time.time()))
+    alive_list = "\n".join(f"  <b>{p.number}.</b> {html.escape(p.name)}" for p in alive)
+
+    voted_players = [p for p in alive if p.user_id in game.day_votes]
+    unvoted_players = [p for p in alive if p.user_id not in game.day_votes]
+
+    voted_str = (
+        ", ".join(f"#{p.number} {html.escape(p.name)}" for p in voted_players)
+        if voted_players
+        else "<i>Chưa có ai</i>"
+    )
+    unvoted_str = (
+        ", ".join(f"#{p.number} {html.escape(p.name)}" for p in unvoted_players)
+        if unvoted_players
+        else "<i>Tất cả đã bỏ phiếu</i>"
+    )
+
+    return (
+        f"⚖️ <b>GIỜ BỎ PHIẾU TREO CỔ — NGÀY {game.day_count}</b>\n"
+        f"⏳ Thời gian còn lại: <b>~{rem_sec} giây</b> (Tổng {VOTE_DURATION_SECONDS}s)\n\n"
+        f"📋 <b>Danh sách ứng viên:</b>\n{alive_list}\n\n"
+        f"✅ <b>Đã bỏ phiếu ({len(voted_players)}/{len(alive)}):</b> {voted_str}\n"
+        f"⌛ <b>Chưa bỏ phiếu ({len(unvoted_players)}/{len(alive)}):</b> {unvoted_str}\n\n"
+        f"🗳 <i>Nhắn <b>duy nhất số thứ tự</b> của người bạn muốn treo cổ (ví dụ: <code>3</code>). "
+        f"Tin nhắn tự xóa sau khi ghi nhận. Mỗi người chỉ vote 1 lần, không đổi!\n"
+        f"⚠️ Người ngoài không tham gia tuyệt đối không nhắn số phá đám.</i>"
+    )
+
+
+def _refresh_vote_board(bot, game: WerewolfGame, force: bool = False):
+    """Cập nhật trực tiếp tin nhắn Bảng Bỏ Phiếu trong nhóm (chống spam API edit)."""
+    if not game.vote_board_msg_id or game.phase != "DAY_VOTE":
+        return
+    now = time.time()
+    if not force and (now - game.last_vote_edit_ts) < 1.2:
+        return
+    game.last_vote_edit_ts = now
+    try:
+        bot.edit_message_text(
+            chat_id=game.chat_id,
+            message_id=game.vote_board_msg_id,
+            text=_build_vote_board_text(game),
+            parse_mode=ParseMode.HTML,
+        )
+    except BadRequest:
+        pass
+
+
 # ==============================================================================
-# LỆNH QUẢN TRỊ: /masoi, /masoivip, /huymasoi, /tamdungvan
+# LỆNH QUẢN TRỊ & TRA CỨU LUẬT: /masoi, /masoivip, /huymasoi, /tamdungvan, /luatmasoi
 # ==============================================================================
+def luatmasoi_command(update: Update, context: CallbackContext):
+    """Hiển thị tóm tắt luật chơi & 26 vai trò Ma Sói (tự xóa sau 45s nếu gọi ở nhóm)."""
+    chat = update.effective_chat
+    message = update.effective_message
+    if not chat or not message:
+        return
+
+    rules_text = (
+        "🐺 <b>LUẬT CHƠI & BỘ BÀI 26 VAI TRÒ MA SÓI</b>\n\n"
+        "📌 <b>1. Quy tắc chung:</b>\n"
+        "• Số người chơi: <b>5 – 30 người</b> (cần nhắn <code>/start</code> với bot ở chat riêng trước khi tham gia).\n"
+        f"• Ban đêm (<b>{NIGHT_DURATION_SECONDS}s</b>): Các vai chức năng thao tác qua nút bấm ở chat riêng; bầy Sói vote kín cùng nhau.\n"
+        f"• Ban ngày: Thảo luận <b>{DISCUSS_DURATION_SECONDS}s</b> ➔ Bỏ phiếu treo cổ <b>{VOTE_DURATION_SECONDS}s</b> (nhắn duy nhất số thứ tự trong nhóm, mỗi người 1 phiếu).\n"
+        f"• Thưởng XP Tu Tiên: Phe thắng <b>+{WIN_BONUS_XP} XP</b> • Tham gia <b>+{PARTICIPATE_XP} XP</b>.\n\n"
+        "🩸 <b>2. Phe Ma Sói (6 vai trò):</b>\n"
+        "• <b>Ma Sói Thường:</b> Thức dậy cùng bầy cắn 1 người mỗi đêm.\n"
+        "• <b>Sói Trùm:</b> Quyết định mục tiêu cuối cùng khi bầy Sói hòa phiếu.\n"
+        "• <b>Sói Nguyền:</b> 1 lần/ván biến nạn nhân bị cắn đêm đó thành Ma Sói.\n"
+        "• <b>Sói Con:</b> Nếu chết, đêm sau bầy Sói được cắn <b>2 người</b>.\n"
+        "• <b>Sói Pháp Sư:</b> Soi mỗi đêm xem 1 người có phải Tiên Tri / trụ cột không.\n"
+        "• <b>Sói Ẩn Mình (Sói Lai):</b> Thuộc phe Sói nhưng Tiên Tri soi ra Phe Dân.\n\n"
+        "🏡 <b>3. Phe Dân Làng (14 vai trò):</b>\n"
+        "• <b>Dân Làng:</b> Suy luận và bỏ phiếu ban ngày.\n"
+        "• <b>Hai Chị Em / Ba Anh Em:</b> Đêm 1 biết mặt nhau chắc chắn thuộc phe Dân.\n"
+        "• <b>Tiên Tri / Tiên Tri Tập Sự:</b> Soi phe 1 người mỗi đêm (Tập Sự kế thừa khi Tiên Tri chết).\n"
+        "• <b>Bảo Vệ:</b> Chặn đòn Sói cho 1 người (không bảo vệ trùng 2 đêm liên tiếp).\n"
+        "• <b>Phù Thủy:</b> 1 Bình Cứu (cứu nạn nhân bị Sói cắn) + 1 Bình Độc (giết 1 người).\n"
+        "• <b>Thợ Săn:</b> Khi chết được kéo theo 1 người chơi khác.\n"
+        "• <b>Già Làng:</b> Có 2 mạng trước Sói; nếu bị Dân giết nhầm, cả phe Dân mất chức năng.\n"
+        "• <b>Pháp Sư Câm:</b> Khóa miệng 1 người suốt ngày hôm sau.\n"
+        "• <b>Kẻ Thế Mạng:</b> Bị treo cổ thay cả làng nếu ban ngày hòa phiếu.\n"
+        "• <b>Cô Bé Ngây Thơ:</b> Nhìn trộm thấy 1 Sói (30% rủi ro bị Sói bắt gặp giết chết).\n"
+        "• <b>Mục Sư:</b> 1 lần tạt nước thánh (trúng Sói giết Sói, sai chết ngược).\n"
+        "• <b>Cậu Bé Ngổ Ngáo:</b> 1 lần gây hỗn loạn khiến làng treo cổ 2 người cao phiếu nhất.\n\n"
+        "🎭 <b>4. Phe Thứ 3 / Độc Lập (6 vai trò):</b>\n"
+        "• <b>Thần Tình Yêu:</b> Đêm 1 ghép đôi 2 người sống chết có nhau (1 Sói + 1 Dân thành Phe Cặp Đôi).\n"
+        "• <b>Kẻ Thổi Sáo:</b> Thôi miên 2 người/đêm; thắng khi tất cả người sống đều bị thôi miên.\n"
+        "• <b>Sói Trắng:</b> Đêm lẻ giết thêm 1 Sói khác; thắng khi sống sót duy nhất.\n"
+        "• <b>Kẻ Chán Đời:</b> Thắng ngay nếu bị Dân Làng treo cổ ban ngày.\n"
+        "• <b>Kẻ Phóng Hỏa:</b> Tẩm xăng từng đêm hoặc châm lửa thiêu tất cả; thắng khi sống sót cuối cùng.\n"
+        "• <b>Kẻ Trộm:</b> Đêm 1 đổi lấy 1 trong 2 lá bài dư đặt úp."
+    )
+
+    if chat.type == "private":
+        message.reply_text(rules_text, parse_mode=ParseMode.HTML)
+    else:
+        rules_text += "\n\n⏱ <i>Bảng luật tự xóa sau 45 giây để tránh trôi tin nhắn.</i>"
+        sent = message.reply_text(
+            rules_text,
+            parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
+        )
+        if sent and context.job_queue:
+            context.job_queue.run_once(
+                _delete_later_job,
+                when=45,
+                context={"chat_id": chat.id, "msg_id": sent.message_id},
+            )
+
+
 def _create_game_lobby(update: Update, context: CallbackContext, vip_reward: Optional[str] = None):
     chat = update.effective_chat
     user = update.effective_user
@@ -648,7 +755,6 @@ def tamdungvan_command(update: Update, context: CallbackContext):
             return
 
         if game.phase == "PAUSED":
-            # Tiếp tục ván đấu
             resume_phase = game.paused_from_phase or "DAY_DISCUSS"
             game.phase = resume_phase
             game.paused_from_phase = None
@@ -659,14 +765,19 @@ def tamdungvan_command(update: Update, context: CallbackContext):
                 skip_cleanup=True,
             )
             if resume_phase == "NIGHT":
+                game.phase_end_ts = time.time() + NIGHT_DURATION_SECONDS
+                _schedule_job(chat.id, "night_remind", max(5.0, NIGHT_DURATION_SECONDS - REMINDER_BEFORE_END_SEC), _night_reminder_job)
                 _schedule_job(chat.id, "resolve_night", NIGHT_DURATION_SECONDS, _resolve_night_job)
             elif resume_phase == "DAY_DISCUSS":
+                game.phase_end_ts = time.time() + DISCUSS_DURATION_SECONDS
                 _schedule_job(chat.id, "start_vote", DISCUSS_DURATION_SECONDS, _start_vote_phase_job)
             elif resume_phase == "DAY_VOTE":
+                game.phase_end_ts = time.time() + VOTE_DURATION_SECONDS
+                _refresh_vote_board(context.bot, game, force=True)
+                _schedule_job(chat.id, "vote_remind", max(5.0, VOTE_DURATION_SECONDS - REMINDER_BEFORE_END_SEC), _vote_reminder_job)
                 _schedule_job(chat.id, "resolve_vote", VOTE_DURATION_SECONDS, _resolve_vote_job)
             return
 
-        # Tạm dừng ván đấu
         game.paused_from_phase = game.phase
         game.phase = "PAUSED"
         _cancel_game_jobs(chat.id)
@@ -699,10 +810,7 @@ def _lobby_timeout_job(context: CallbackContext):
         game = ACTIVE_GAMES.get(chat_id)
         if not game or game.phase != "LOBBY":
             return
-        if len(game.player_order) >= MIN_PLAYERS:
-            # Đủ người khi hết 10 phút -> tự bắt đầu
-            pass
-        else:
+        if len(game.player_order) < MIN_PLAYERS:
             ACTIVE_GAMES.pop(chat_id, None)
             if game.lobby_msg_id:
                 try:
@@ -746,7 +854,6 @@ def _start_game_flow(bot, chat_id: int):
         except Exception:
             pass
 
-    # Gửi vai trò bí mật vào PM từng người chơi
     sisters = [p for p in game.players.values() if p.role == "two_sisters"]
     brothers = [p for p in game.players.values() if p.role == "three_brothers"]
     wolves = [p for p in game.players.values() if p.is_wolf_team]
@@ -782,6 +889,7 @@ def _start_game_flow(bot, chat_id: int):
         text=(
             f"🌙 <b>VÁN MA SÓI CHÍNH THỨC BẮT ĐẦU!</b>\n"
             f"Danh sách người chơi ({len(game.player_order)} người):\n{player_list}\n\n"
+            f"📖 <i>Dùng /luatmasoi nếu cần xem nhanh luật và chức năng các vai.</i>\n"
             f"🔒 <i>Các lệnh của thành viên thường tạm khóa trong suốt ván đấu.</i>"
             f"{_hidden_tags(game.player_order)}"
         ),
@@ -793,7 +901,7 @@ def _start_game_flow(bot, chat_id: int):
 
 
 # ==============================================================================
-# PHA BAN ĐÊM (GỬI NÚT HÀNH ĐỘNG QUA PM)
+# PHA BAN ĐÊM (GỬI NÚT HÀNH ĐỘNG QUA PM + NHẮC NHỞ 15 GIÂY CUỐI)
 # ==============================================================================
 def _build_target_keyboard(chat_id: int, action_tag: str, candidates: List[PlayerState], extra_btn=None) -> InlineKeyboardMarkup:
     btns = [
@@ -809,8 +917,30 @@ def _build_target_keyboard(chat_id: int, action_tag: str, candidates: List[Playe
     return InlineKeyboardMarkup(rows)
 
 
+def _night_reminder_job(context: CallbackContext):
+    """Nhắc nhở riêng qua PM cho những người có chức năng nhưng chưa thao tác khi còn 15s cuối."""
+    chat_id = (context.job.context or {}).get("chat_id")
+    if not chat_id:
+        return
+
+    with GAMES_LOCK:
+        game = ACTIVE_GAMES.get(chat_id)
+        if not game or game.phase != "NIGHT":
+            return
+        pending_ids = [
+            uid for uid in game.night_pending_actors
+            if game.players.get(uid) and game.players[uid].alive
+        ]
+
+    for uid in pending_ids:
+        _send_pm_safe(
+            context.bot,
+            uid,
+            f"⏰ <b>Nhắc nhở Đêm {game.day_count}:</b> Chỉ còn <b>{REMINDER_BEFORE_END_SEC} giây</b> cuối để thực hiện kỹ năng của bạn!",
+        )
+
+
 def _begin_night_phase(bot, chat_id: int):
-    # Kiểm tra RAM trước mỗi đêm
     overloaded, rss_mb = _check_ram_overload()
     with GAMES_LOCK:
         game = ACTIVE_GAMES.get(chat_id)
@@ -834,6 +964,7 @@ def _begin_night_phase(bot, chat_id: int):
             return
 
         game.phase = "NIGHT"
+        game.phase_end_ts = time.time() + NIGHT_DURATION_SECONDS
         game.clear_night_actions()
         alive = game.alive_players()
         day_num = game.day_count
@@ -849,14 +980,15 @@ def _begin_night_phase(bot, chat_id: int):
         skip_cleanup=True,
     )
 
-    # Kiểm tra Tiên Tri thật còn sống không (cho Tiên Tri Tập Sự)
     seer_alive = any(p.role == "seer" and p.alive for p in alive)
     non_wolves = [p for p in alive if not p.is_wolf_team]
     wolves = [p for p in alive if p.is_wolf_team]
 
     for p in alive:
-        # 1. Bầy Sói vote cắn
+        has_action = False
+
         if p.is_wolf_team and non_wolves:
+            has_action = True
             kb = _build_target_keyboard(chat_id, "wolf_bite", non_wolves)
             _send_pm_safe(
                 bot,
@@ -865,8 +997,8 @@ def _begin_night_phase(bot, chat_id: int):
                 reply_markup=kb,
             )
 
-        # Sói Nguyền (1 lần)
         if p.role == "infectious_wolf" and not game.infectious_used:
+            has_action = True
             kb = InlineKeyboardMarkup(
                 [[InlineKeyboardButton("🩸 Kích hoạt Nguyền đêm nay", callback_data=f"ww_act({chat_id},infect,1)")]]
             )
@@ -877,8 +1009,8 @@ def _begin_night_phase(bot, chat_id: int):
                 reply_markup=kb,
             )
 
-        # Sói Pháp Sư soi
         if p.role == "wolf_seer":
+            has_action = True
             others = [x for x in alive if x.user_id != p.user_id]
             _send_pm_safe(
                 bot,
@@ -887,8 +1019,8 @@ def _begin_night_phase(bot, chat_id: int):
                 reply_markup=_build_target_keyboard(chat_id, "wolf_seer", others),
             )
 
-        # Sói Trắng (đêm lẻ giết 1 Sói khác)
         if p.role == "white_wolf" and day_num % 2 == 1 and len(wolves) > 1:
+            has_action = True
             other_wolves = [w for w in wolves if w.user_id != p.user_id]
             _send_pm_safe(
                 bot,
@@ -897,9 +1029,9 @@ def _begin_night_phase(bot, chat_id: int):
                 reply_markup=_build_target_keyboard(chat_id, "white_wolf", other_wolves),
             )
 
-        # Các vai chức năng Phe Dân (bị vô hiệu hóa nếu Già Làng chết oan)
         if not game.village_powers_lost:
             if p.role == "seer" or (p.role == "apprentice_seer" and not seer_alive):
+                has_action = True
                 others = [x for x in alive if x.user_id != p.user_id]
                 _send_pm_safe(
                     bot,
@@ -908,6 +1040,7 @@ def _begin_night_phase(bot, chat_id: int):
                     reply_markup=_build_target_keyboard(chat_id, "seer", others),
                 )
             elif p.role == "bodyguard":
+                has_action = True
                 valid = [x for x in alive if x.user_id != game.last_guard_target]
                 _send_pm_safe(
                     bot,
@@ -924,6 +1057,7 @@ def _begin_night_phase(bot, chat_id: int):
                     kb_p = _build_target_keyboard(chat_id, "witch_poison", others)
                     btns.extend(kb_p.inline_keyboard)
                 if btns:
+                    has_action = True
                     _send_pm_safe(
                         bot,
                         p.user_id,
@@ -931,6 +1065,7 @@ def _begin_night_phase(bot, chat_id: int):
                         reply_markup=InlineKeyboardMarkup(btns),
                     )
             elif p.role == "silence_mage":
+                has_action = True
                 others = [x for x in alive if x.user_id != p.user_id]
                 _send_pm_safe(
                     bot,
@@ -939,6 +1074,7 @@ def _begin_night_phase(bot, chat_id: int):
                     reply_markup=_build_target_keyboard(chat_id, "silence", others),
                 )
             elif p.role == "priest" and not game.priest_used:
+                has_action = True
                 others = [x for x in alive if x.user_id != p.user_id]
                 _send_pm_safe(
                     bot,
@@ -947,6 +1083,7 @@ def _begin_night_phase(bot, chat_id: int):
                     reply_markup=_build_target_keyboard(chat_id, "priest", others),
                 )
             elif p.role == "little_girl":
+                has_action = True
                 kb = InlineKeyboardMarkup(
                     [[InlineKeyboardButton("👀 Hé mắt nhìn trộm Sói", callback_data=f"ww_act({chat_id},peek,1)")]]
                 )
@@ -957,8 +1094,8 @@ def _begin_night_phase(bot, chat_id: int):
                     reply_markup=kb,
                 )
 
-        # Phe Thứ 3 & Vai Đêm 1
         if p.role == "cupid" and day_num == 1 and not game.cupid_linked:
+            has_action = True
             _send_pm_safe(
                 bot,
                 p.user_id,
@@ -966,6 +1103,7 @@ def _begin_night_phase(bot, chat_id: int):
                 reply_markup=_build_target_keyboard(chat_id, "cupid", alive),
             )
         elif p.role == "thief" and day_num == 1 and len(game.extra_thief_cards) == 2:
+            has_action = True
             c1, c2 = game.extra_thief_cards
             kb = InlineKeyboardMarkup(
                 [
@@ -984,6 +1122,7 @@ def _begin_night_phase(bot, chat_id: int):
         elif p.role == "pied_piper":
             uncharmed = [x for x in alive if x.user_id != p.user_id and not x.charmed]
             if uncharmed:
+                has_action = True
                 _send_pm_safe(
                     bot,
                     p.user_id,
@@ -991,6 +1130,7 @@ def _begin_night_phase(bot, chat_id: int):
                     reply_markup=_build_target_keyboard(chat_id, "piper", uncharmed),
                 )
         elif p.role == "arsonist":
+            has_action = True
             undoused = [x for x in alive if x.user_id != p.user_id and not x.doused]
             burn_btn = InlineKeyboardButton("🔥 CHÂM LỬA ĐỐT TẤT CẢ", callback_data=f"ww_act({chat_id},arson_burn,1)")
             _send_pm_safe(
@@ -1000,6 +1140,10 @@ def _begin_night_phase(bot, chat_id: int):
                 reply_markup=_build_target_keyboard(chat_id, "arson_douse", undoused, extra_btn=burn_btn),
             )
 
+        if has_action:
+            game.night_pending_actors.add(p.user_id)
+
+    _schedule_job(chat_id, "night_remind", NIGHT_DURATION_SECONDS - REMINDER_BEFORE_END_SEC, _night_reminder_job)
     _schedule_job(chat_id, "resolve_night", NIGHT_DURATION_SECONDS, _resolve_night_job)
 
 
@@ -1016,12 +1160,10 @@ def _apply_death(game: WerewolfGame, bot, victim_id: int, cause: str, dead_log: 
     if p.role == "wolf_cub":
         game.wolf_cub_rage_night = game.day_count + 1
 
-    # Già Làng chết oan bởi Dân / Phù Thủy / Thợ Săn
     if p.role == "elder" and cause in ("bị treo cổ", "trúng độc Phù Thủy", "bị Thợ Săn bắn"):
         game.village_powers_lost = True
         dead_log.append("⚠️ <i>Già Làng đã chết oan! Toàn bộ chức năng đặc biệt của Phe Dân bị vô hiệu hóa!</i>")
 
-    # Thợ Săn chết -> bắn ngẫu nhiên hoặc kéo theo mục tiêu đã ghim
     if p.role == "hunter" and not game.village_powers_lost:
         target_id = p.hunter_target
         if not target_id or not game.players.get(target_id) or not game.players[target_id].alive:
@@ -1030,7 +1172,6 @@ def _apply_death(game: WerewolfGame, bot, victim_id: int, cause: str, dead_log: 
         if target_id:
             _apply_death(game, bot, target_id, "bị Thợ Săn bắn", dead_log)
 
-    # Cặp Đôi chết theo nhau
     if p.lover_id and game.players.get(p.lover_id) and game.players[p.lover_id].alive:
         _apply_death(game, bot, p.lover_id, "chết theo người tình 💔", dead_log)
 
@@ -1048,7 +1189,6 @@ def _resolve_night_job(context: CallbackContext):
         if not game or game.phase != "NIGHT":
             return
 
-        # 1. Xác định nạn nhân bị bầy Sói cắn
         bite_targets: List[int] = []
         if game.wolf_votes:
             tally: Dict[int, int] = {}
@@ -1062,7 +1202,6 @@ def _resolve_night_job(context: CallbackContext):
             max_bites = 2 if game.wolf_cub_rage_night == game.day_count else 1
             bite_targets = [tid for tid, _ in sorted_targets[:max_bites]]
 
-        # 2. Xử lý Bảo Vệ, Phù Thủy Cứu, Già Làng, Sói Nguyền
         game.last_guard_target = game.guard_target
         for idx, tid in enumerate(bite_targets):
             victim = game.players.get(tid)
@@ -1089,16 +1228,13 @@ def _resolve_night_job(context: CallbackContext):
 
             _apply_death(game, bot, tid, "bị Ma Sói cắn", dead_log)
 
-        # 3. Phù Thủy dùng Bình Độc
         if game.witch_poison_target and not game.witch_poison_used:
             game.witch_poison_used = True
             _apply_death(game, bot, game.witch_poison_target, "trúng độc Phù Thủy", dead_log)
 
-        # 4. Sói Trắng giết Sói khác
         if game.white_wolf_target:
             _apply_death(game, bot, game.white_wolf_target, "bị Sói Trắng thủ tiêu", dead_log)
 
-        # 5. Mục Sư tạt nước thánh
         if game.priest_target and not game.priest_used:
             game.priest_used = True
             priest_p = next((p for p in game.alive_players() if p.role == "priest"), None)
@@ -1109,7 +1245,6 @@ def _resolve_night_job(context: CallbackContext):
                 else:
                     _apply_death(game, bot, priest_p.user_id, "tạt nước thánh nhầm người vô tội", dead_log)
 
-        # 6. Cô Bé Ngây Thơ nhìn trộm
         if game.little_girl_peek:
             lg = next((p for p in game.alive_players() if p.role == "little_girl"), None)
             wolves_alive = [p for p in game.alive_players() if p.is_wolf_team]
@@ -1124,20 +1259,17 @@ def _resolve_night_job(context: CallbackContext):
                         f"👀 Bạn hé mắt nhìn trộm và thoáng thấy <b>#{seen_wolf.number} {html.escape(seen_wolf.name)}</b> là Ma Sói!",
                     )
 
-        # 7. Pháp Sư Câm khóa miệng
         silenced_note = ""
         if game.silence_target and game.players.get(game.silence_target) and game.players[game.silence_target].alive:
             sp = game.players[game.silence_target]
             sp.silenced_day = game.day_count
             silenced_note = f"\n🤐 <b>#{sp.number} {html.escape(sp.name)}</b> bị Pháp Sư Câm khóa miệng hôm nay!"
 
-        # 8. Kẻ Thổi Sáo thôi miên
         for tid in game.piper_targets[:2]:
             if game.players.get(tid) and game.players[tid].alive:
                 game.players[tid].charmed = True
                 _send_pm_safe(bot, tid, "🪈 Bạn vừa nghe thấy tiếng sáo ma mị và đã bị <b>Kẻ Thổi Sáo</b> thôi miên!")
 
-        # 9. Kẻ Phóng Hỏa
         if game.arsonist_action:
             act_type, tid = game.arsonist_action
             if act_type == "douse" and tid and game.players.get(tid):
@@ -1147,14 +1279,13 @@ def _resolve_night_job(context: CallbackContext):
                     if p.doused:
                         _apply_death(game, bot, p.user_id, "bị Kẻ Phóng Hỏa thiêu rụi 🔥", dead_log)
 
-        # 10. Kiểm tra điều kiện thắng
         winner = _check_winner(game)
         if winner:
             _finish_game(bot, game, winner, dead_log)
             return
 
-        # Chuyển sang Ban Ngày (Thảo luận)
         game.phase = "DAY_DISCUSS"
+        game.phase_end_ts = time.time() + DISCUSS_DURATION_SECONDS
         alive = game.alive_players()
         alive_ids = [p.user_id for p in alive]
 
@@ -1174,7 +1305,6 @@ def _resolve_night_job(context: CallbackContext):
         skip_cleanup=True,
     )
 
-    # Nhắn PM cho Cậu Bé Ngổ Ngáo nếu chưa dùng kỹ năng
     tm = next((p for p in alive if p.role == "troublemaker"), None)
     if tm and not game.troublemaker_used and not game.village_powers_lost:
         kb = InlineKeyboardMarkup(
@@ -1191,8 +1321,45 @@ def _resolve_night_job(context: CallbackContext):
 
 
 # ==============================================================================
-# PHA BỎ PHIẾU BAN NGÀY (NHẮN SỐ TRONG NHÓM + TỰ XÓA + WARN NGƯỜI PHÁ ĐÁM)
+# PHA BỎ PHIẾU BAN NGÀY (BẢNG VOTE CẬP NHẬT TRỰC TIẾP + NHẮC 15S + WARN PHÁ ĐÁM)
 # ==============================================================================
+def _vote_reminder_job(context: CallbackContext):
+    """Nhắc nhở khi còn 15 giây cuối pha bỏ phiếu và liệt kê những người chưa bỏ phiếu."""
+    chat_id = (context.job.context or {}).get("chat_id")
+    if not chat_id:
+        return
+
+    with GAMES_LOCK:
+        game = ACTIVE_GAMES.get(chat_id)
+        if not game or game.phase != "DAY_VOTE":
+            return
+
+        _refresh_vote_board(context.bot, game, force=True)
+        alive = game.alive_players()
+        unvoted = [p for p in alive if p.user_id not in game.day_votes]
+
+    if not unvoted:
+        return
+
+    unvoted_mentions = ", ".join(mention_html(p.user_id, f"#{p.number} {html.escape(p.name)}") for p in unvoted)
+    remind_msg = context.bot.send_message(
+        chat_id=chat_id,
+        text=(
+            f"⏰ <b>CHỈ CÒN {REMINDER_BEFORE_END_SEC} GIÂY CUỐI BỎ PHIẾU!</b>\n"
+            f"⌛ Chưa bỏ phiếu ({len(unvoted)} người): {unvoted_mentions}\n"
+            f"<i>Nhắn nhanh duy nhất số thứ tự người muốn treo cổ!</i>"
+        ),
+        parse_mode=ParseMode.HTML,
+        skip_cleanup=True,
+    )
+    if remind_msg and context.job_queue:
+        context.job_queue.run_once(
+            _delete_later_job,
+            when=max(5, REMINDER_BEFORE_END_SEC - 1),
+            context={"chat_id": chat_id, "msg_id": remind_msg.message_id},
+        )
+
+
 def _start_vote_phase_job(context: CallbackContext):
     chat_id = (context.job.context or {}).get("chat_id")
     if not chat_id:
@@ -1203,22 +1370,22 @@ def _start_vote_phase_job(context: CallbackContext):
         if not game or game.phase != "DAY_DISCUSS":
             return
         game.phase = "DAY_VOTE"
+        game.phase_end_ts = time.time() + VOTE_DURATION_SECONDS
         game.day_votes.clear()
-        alive = game.alive_players()
+        game.last_vote_edit_ts = time.time()
+        board_text = _build_vote_board_text(game)
 
-    alive_list = "\n".join(f"  <b>{p.number}.</b> {html.escape(p.name)}" for p in alive)
-    context.bot.send_message(
+    sent_board = context.bot.send_message(
         chat_id=chat_id,
-        text=(
-            f"⚖️ <b>GIỜ BỎ PHIẾU TREO CỔ ({VOTE_DURATION_SECONDS} giây)</b>\n\n"
-            f"{alive_list}\n\n"
-            f"🗳 <i>Nhắn <b>duy nhất số thứ tự</b> của người bạn muốn treo cổ (ví dụ: <code>3</code>). "
-            f"Tin nhắn sẽ tự động xóa sau khi ghi nhận. Mỗi người chỉ vote 1 lần, không đổi!\n"
-            f"⚠️ Người không tham gia tuyệt đối không nhắn số phá đám.</i>"
-        ),
+        text=board_text,
         parse_mode=ParseMode.HTML,
         skip_cleanup=True,
     )
+    with GAMES_LOCK:
+        if chat_id in ACTIVE_GAMES:
+            ACTIVE_GAMES[chat_id].vote_board_msg_id = sent_board.message_id
+
+    _schedule_job(chat_id, "vote_remind", VOTE_DURATION_SECONDS - REMINDER_BEFORE_END_SEC, _vote_reminder_job)
     _schedule_job(chat_id, "resolve_vote", VOTE_DURATION_SECONDS, _resolve_vote_job)
 
 
@@ -1235,6 +1402,10 @@ def _resolve_vote_job(context: CallbackContext):
         if not game or game.phase != "DAY_VOTE":
             return
 
+        # Cập nhật bảng vote lần cuối để chốt trạng thái 0s
+        game.phase_end_ts = time.time()
+        _refresh_vote_board(bot, game, force=True)
+
         tally: Dict[int, int] = {}
         for _, target_id in game.day_votes.items():
             tally[target_id] = tally.get(target_id, 0) + 1
@@ -1248,7 +1419,6 @@ def _resolve_vote_job(context: CallbackContext):
             if game.troublemaker_active_day == game.day_count:
                 lynch_targets = [uid for uid, _ in sorted_votes[:2]]
             elif len(tied) > 1:
-                # Hòa phiếu -> Kẻ Thế Mạng chết thay nếu còn sống
                 scape = next((p for p in game.alive_players() if p.role == "scapegoat"), None)
                 if scape:
                     lynch_targets = [scape.user_id]
@@ -1297,16 +1467,13 @@ def _check_winner(game: WerewolfGame) -> Optional[str]:
     if not alive:
         return "draw"
 
-    # 1. Phe Cặp Đôi độc lập (1 Sói + 1 Dân)
     if game.lovers_independent and len(alive) == 2 and alive[0].lover_id == alive[1].user_id:
         return "lovers"
 
-    # 2. Kẻ Thổi Sáo (toàn bộ người sống khác đều bị thôi miên)
     piper = next((p for p in alive if p.role == "pied_piper"), None)
     if piper and all(p.charmed or p.user_id == piper.user_id for p in alive):
         return "piper"
 
-    # 3. Sói Trắng / Kẻ Phóng Hỏa sống sót duy nhất
     if len(alive) == 1:
         sole = alive[0]
         if sole.role == "white_wolf":
@@ -1317,12 +1484,10 @@ def _check_winner(game: WerewolfGame) -> Optional[str]:
     wolves_alive = [p for p in alive if p.is_wolf_team]
     non_wolves_alive = [p for p in alive if not p.is_wolf_team]
 
-    # 4. Phe Dân thắng khi không còn Ma Sói và không còn mối đe dọa độc lập (Arsonist/Piper)
     dangerous_third = [p for p in alive if p.role in ("arsonist", "pied_piper")]
     if not wolves_alive and not dangerous_third:
         return "village"
 
-    # 5. Phe Sói thắng khi số Sói >= số người còn lại (và không còn Sói Trắng riêng lẻ)
     if wolves_alive and len(wolves_alive) >= len(non_wolves_alive):
         return "wolf"
 
@@ -1412,7 +1577,6 @@ def werewolf_callback(update: Update, context: CallbackContext):
     user = update.effective_user
     data = query.data or ""
 
-    # 1. Nút Phòng Chờ (Tham gia / Rời phòng / Bắt đầu)
     lobby_match = re.match(r"^ww_(join|leave|start)\((-?\d+)\)$", data)
     if lobby_match:
         action, cid = lobby_match.group(1), int(lobby_match.group(2))
@@ -1430,7 +1594,6 @@ def werewolf_callback(update: Update, context: CallbackContext):
                     query.answer("Phòng đã đủ tối đa 30 người chơi!", show_alert=True)
                     return
 
-                # Kiểm tra người chơi đã /start bot ở chat riêng chưa
                 can_pm = _send_pm_safe(
                     context.bot,
                     user.id,
@@ -1475,7 +1638,6 @@ def werewolf_callback(update: Update, context: CallbackContext):
         _start_game_flow(context.bot, cid)
         return
 
-    # 2. Nút Hành Động Ban Đêm / Ban Ngày trong PM
     act_match = re.match(r"^ww_act\((-?\d+),([a-z_]+),(-?\d+)\)$", data)
     if act_match:
         cid, act, val = int(act_match.group(1)), act_match.group(2), int(act_match.group(3))
@@ -1509,6 +1671,7 @@ def werewolf_callback(update: Update, context: CallbackContext):
                 return
 
             p.actions_done += 1
+            game.night_pending_actors.discard(user.id)
 
             if act == "wolf_bite" and p.is_wolf_team:
                 game.wolf_votes[user.id] = val
@@ -1532,7 +1695,6 @@ def werewolf_callback(update: Update, context: CallbackContext):
                 query.message.edit_text(f"🤍 Bạn đã chọn thủ tiêu <b>#{t.number} {html.escape(t.name)}</b>.", parse_mode=ParseMode.HTML)
             elif act == "seer":
                 t = game.players.get(val)
-                # Sói Lai (Lycan) hiện là Phe Dân khi bị soi
                 seen_as_wolf = t.is_wolf_team and t.role != "lycan"
                 res = "🐺 PHE MA SÓI" if seen_as_wolf else "🏡 PHE DÂN LÀNG"
                 query.answer("Đã soi xong!")
@@ -1574,6 +1736,7 @@ def werewolf_callback(update: Update, context: CallbackContext):
                 if val not in game.cupid_picks:
                     game.cupid_picks.append(val)
                 if len(game.cupid_picks) < 2:
+                    game.night_pending_actors.add(user.id)
                     query.answer("Đã chọn người thứ 1, hãy chọn tiếp người thứ 2!")
                 else:
                     u1, u2 = game.cupid_picks[0], game.cupid_picks[1]
@@ -1643,7 +1806,7 @@ def guard_commands_during_game(update: Update, context: CallbackContext):
 
 
 def handle_group_game_messages(update: Update, context: CallbackContext):
-    """Xử lý khóa miệng (Pháp Sư Câm) và bỏ phiếu bằng số (kèm warn người phá đám)."""
+    """Xử lý khóa miệng (Pháp Sư Câm) và bỏ phiếu bằng số (kèm cập nhật Bảng Vote & warn phá đám)."""
     chat = update.effective_chat
     user = update.effective_user
     msg = update.effective_message
@@ -1670,7 +1833,6 @@ def handle_group_game_messages(update: Update, context: CallbackContext):
         if game.phase == "DAY_VOTE":
             raw_text = msg.text.strip()
             if re.fullmatch(r"\d+", raw_text):
-                # Xóa ngay tin nhắn chứa số trong nhóm
                 try:
                     msg.delete()
                 except Exception:
@@ -1707,6 +1869,7 @@ def handle_group_game_messages(update: Update, context: CallbackContext):
                 if target_p and target_p.alive:
                     game.day_votes[user.id] = target_p.user_id
                     p.actions_done += 1
+                    _refresh_vote_board(context.bot, game, force=False)
                     _send_pm_safe(
                         context.bot,
                         user.id,
@@ -1729,10 +1892,11 @@ __help__ = """
  ❍ /huymasoi*:* Hủy ván Ma Sói hoặc phòng chờ hiện tại.
  ❍ /tamdungvan*:* Tạm dừng hoặc tiếp tục ván Ma Sói đang diễn ra.
 
-*Luật chơi & Phần thưởng:*
+*Lệnh chung & Luật chơi:*
+ ❍ /luatmasoi*:* Xem tóm tắt luật chơi và chức năng 26 vai trò (tự xóa sau 45 giây nếu gọi trong nhóm).
  • Người chơi cần nhắn `/start` với bot ở chat riêng trước khi bấm *Tham gia*.
- • Ban đêm: Bot gửi nút chọn kỹ năng qua chat riêng (bầy Sói vote kín qua chat riêng).
- • Ban ngày: Thảo luận 45 giây, sau đó nhắn *duy nhất số thứ tự* của người muốn treo cổ (mỗi người 1 phiếu, tin nhắn tự xóa).
+ • Ban đêm: Bot gửi nút chọn kỹ năng qua chat riêng (có nhắc nhở 15 giây cuối).
+ • Ban ngày: Thảo luận 45 giây, sau đó nhắn *duy nhất số thứ tự* của người muốn treo cổ (bảng vote cập nhật trực tiếp danh sách đã/chưa bỏ phiếu).
  • Thưởng XP Tu Tiên: Phe thắng *+250 XP*, tất cả người tham gia *+100 XP*.
 """
 
@@ -1740,6 +1904,7 @@ MASOI_HANDLER = CommandHandler("masoi", masoi_command, filters=Filters.chat_type
 MASOIVIP_HANDLER = CommandHandler("masoivip", masoivip_command, filters=Filters.chat_type.groups, run_async=True)
 HUYMASOI_HANDLER = CommandHandler("huymasoi", huymasoi_command, filters=Filters.chat_type.groups, run_async=True)
 TAMDUNG_HANDLER = CommandHandler("tamdungvan", tamdungvan_command, filters=Filters.chat_type.groups, run_async=True)
+LUATMASOI_HANDLER = CommandHandler("luatmasoi", luatmasoi_command, run_async=True)
 WW_CALLBACK_HANDLER = CallbackQueryHandler(werewolf_callback, pattern=r"^ww_", run_async=True)
 WW_CMD_GUARD_HANDLER = MessageHandler(
     Filters.command & Filters.chat_type.groups, guard_commands_during_game, run_async=True
@@ -1753,5 +1918,6 @@ dispatcher.add_handler(MASOI_HANDLER)
 dispatcher.add_handler(MASOIVIP_HANDLER)
 dispatcher.add_handler(HUYMASOI_HANDLER)
 dispatcher.add_handler(TAMDUNG_HANDLER)
+dispatcher.add_handler(LUATMASOI_HANDLER)
 dispatcher.add_handler(WW_CALLBACK_HANDLER)
 dispatcher.add_handler(WW_GROUP_MSG_HANDLER, group=11)
