@@ -1,16 +1,170 @@
+import html
 import re
+import threading
 import time
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
 from telegram.error import BadRequest, Unauthorized
-from telegram.ext import CallbackQueryHandler, CommandHandler
+from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler
 
 import FallenRobot.modules.sql.connection_sql as sql
-from FallenRobot import DEV_USERS, DRAGONS, dispatcher
+from FallenRobot import DEV_USERS, DRAGONS, LOGGER, OWNER_ID, dispatcher, updater
 from FallenRobot.modules.helper_funcs import chat_status
 from FallenRobot.modules.helper_funcs.alternate import send_message, typing_action
 
 user_admin = chat_status.user_admin
+
+BOT_OWNER_APPROVER_ID = int(OWNER_ID or 8488872625)
+CONN_APPROVAL_TIMEOUT_SECONDS = 300  # 5 phút
+
+_PENDING_CONN_LOCK = threading.Lock()
+# {chat_id_int: {"requester_id": int, "chat_title": str, "owner_msg_id": int, "created_at": float}}
+PENDING_CONN_REQUESTS = {}
+
+
+def _auto_reject_and_leave_job(context: CallbackContext):
+    """Tự động từ chối và rời nhóm nếu sau 5 phút Owner chưa phản hồi yêu cầu connect."""
+    job_data = context.job.context or {}
+    target_chat_id = job_data.get("chat_id")
+    if not target_chat_id:
+        return
+
+    with _PENDING_CONN_LOCK:
+        req = PENDING_CONN_REQUESTS.pop(target_chat_id, None)
+
+    if not req:
+        return
+
+    chat_title = req.get("chat_title", str(target_chat_id))
+    requester_id = req.get("requester_id")
+    owner_msg_id = req.get("owner_msg_id")
+
+    if owner_msg_id:
+        try:
+            context.bot.edit_message_text(
+                chat_id=BOT_OWNER_APPROVER_ID,
+                message_id=owner_msg_id,
+                text=(
+                    f"⏰ <b>HẾT THỜI GIAN PHÊ DUYỆT (5 PHÚT)</b>\n"
+                    f"• Nhóm: <b>{html.escape(chat_title)}</b> (<code>{target_chat_id}</code>)\n"
+                    f"• Trạng thái: Đã tự động từ chối kết nối và rời khỏi nhóm."
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+
+    if requester_id:
+        try:
+            context.bot.send_message(
+                chat_id=requester_id,
+                text=(
+                    f"❌ Yêu cầu kết nối với nhóm <b>{html.escape(chat_title)}</b> đã bị từ chối "
+                    f"do quá thời gian phê duyệt (5 phút)."
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+
+    try:
+        context.bot.leave_chat(target_chat_id)
+    except Exception as exc:
+        LOGGER.warning(f"Không thể rời khỏi nhóm {target_chat_id} khi hết hạn duyệt connect: {exc}")
+
+
+def _request_owner_approval(
+    context: CallbackContext,
+    requester,
+    target_chat_id: int,
+    target_chat_title: str,
+    reply_message,
+):
+    """Gửi yêu cầu phê duyệt connect về chat riêng của Owner (5 phút timeout)."""
+    with _PENDING_CONN_LOCK:
+        if target_chat_id in PENDING_CONN_REQUESTS:
+            send_message(
+                reply_message,
+                "⏳ Yêu cầu kết nối cho nhóm này đã được gửi tới chủ sở hữu bot (@assttz), vui lòng chờ phê duyệt (tối đa 5 phút).",
+            )
+            return
+
+    requester_name = html.escape(requester.full_name or requester.first_name or str(requester.id))
+    requester_uname = f" (@{requester.username})" if requester.username else ""
+    safe_title = html.escape(target_chat_title or str(target_chat_id))
+
+    owner_text = (
+        f"🔔 <b>YÊU CẦU KẾT NỐI NHÓM MỚI</b>\n\n"
+        f"• Tên nhóm: <b>{safe_title}</b>\n"
+        f"• ID nhóm: <code>{target_chat_id}</code>\n"
+        f"• Người yêu cầu: <a href='tg://user?id={requester.id}'>{requester_name}</a>{requester_uname} (<code>{requester.id}</code>)\n\n"
+        f"⏱ <i>Nếu sau 5 phút chưa phản hồi, bot sẽ tự động từ chối và rời nhóm này.</i>"
+    )
+
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    text="✅ Phê duyệt",
+                    callback_data=f"conn_approve({target_chat_id},{requester.id})",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Từ chối",
+                    callback_data=f"conn_reject({target_chat_id},{requester.id})",
+                ),
+            ]
+        ]
+    )
+
+    try:
+        sent_to_owner = context.bot.send_message(
+            chat_id=BOT_OWNER_APPROVER_ID,
+            text=owner_text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+        )
+    except Exception as exc:
+        LOGGER.warning(f"Không thể gửi yêu cầu duyệt connect về Owner {BOT_OWNER_APPROVER_ID}: {exc}")
+        send_message(
+            reply_message,
+            "❌ Không thể gửi yêu cầu phê duyệt tới chủ sở hữu bot lúc này. Vui lòng thử lại sau!",
+        )
+        return
+
+    with _PENDING_CONN_LOCK:
+        PENDING_CONN_REQUESTS[target_chat_id] = {
+            "requester_id": requester.id,
+            "chat_title": target_chat_title or str(target_chat_id),
+            "owner_msg_id": sent_to_owner.message_id,
+            "created_at": time.time(),
+        }
+
+    job_queue = context.job_queue or (updater.job_queue if updater else None)
+    if job_queue:
+        job_queue.run_once(
+            _auto_reject_and_leave_job,
+            when=CONN_APPROVAL_TIMEOUT_SECONDS,
+            context={"chat_id": target_chat_id},
+            name=f"conn_timeout_{target_chat_id}",
+        )
+
+    send_message(
+        reply_message,
+        "⏳ Đã gửi yêu cầu kết nối nhóm tới chủ sở hữu bot (@assttz) để phê duyệt.\n"
+        "Nếu không được duyệt trong vòng 5 phút, bot sẽ tự động từ chối và rời khỏi nhóm.",
+    )
+
+
+def _complete_user_connection(
+    bot: Bot,
+    user_id: int,
+    target_chat_id: int,
+    target_chat_title: str,
+) -> bool:
+    ok = sql.connect(user_id, target_chat_id)
+    if ok:
+        sql.add_history_conn(user_id, str(target_chat_id), target_chat_title)
+    return ok
 
 
 @user_admin
@@ -69,12 +223,11 @@ def connection_chat(update, context):
     conn = connected(context.bot, update, chat, user.id, need_admin=True)
 
     if conn:
-        chat = dispatcher.bot.getChat(conn)
-        chat_name = dispatcher.bot.getChat(conn).title
+        chat_obj = dispatcher.bot.getChat(conn)
+        chat_name = chat_obj.title
     else:
         if update.effective_message.chat.type != "private":
             return
-        chat = update.effective_chat
         chat_name = update.effective_message.chat.title
 
     if conn:
@@ -93,46 +246,53 @@ def connect_chat(update, context):
     if update.effective_chat.type == "private":
         if args and len(args) >= 1:
             try:
-                connect_chat = int(args[0])
+                connect_chat_id = int(args[0])
+                conn_chat = context.bot.getChat(connect_chat_id)
+                connect_chat_id = conn_chat.id
                 getstatusadmin = context.bot.get_chat_member(
-                    connect_chat, update.effective_message.from_user.id
+                    connect_chat_id, update.effective_message.from_user.id
                 )
-            except ValueError:
+            except (ValueError, BadRequest):
                 try:
-                    connect_chat = str(args[0])
-                    get_chat = context.bot.getChat(connect_chat)
-                    connect_chat = get_chat.id
+                    conn_chat = context.bot.getChat(str(args[0]))
+                    connect_chat_id = conn_chat.id
                     getstatusadmin = context.bot.get_chat_member(
-                        connect_chat, update.effective_message.from_user.id
+                        connect_chat_id, update.effective_message.from_user.id
                     )
                 except BadRequest:
                     send_message(update.effective_message, "ID nhóm không hợp lệ!")
                     return
-            except BadRequest:
-                send_message(update.effective_message, "ID nhóm không hợp lệ!")
-                return
 
             isadmin = getstatusadmin.status in ("administrator", "creator")
-            ismember = getstatusadmin.status in ("member")
-            isallow = sql.allow_connect_to_chat(connect_chat)
+            ismember = getstatusadmin.status in ("member",)
+            isallow = sql.allow_connect_to_chat(connect_chat_id)
 
             if (isadmin) or (isallow and ismember) or (user.id in DRAGONS):
-                connection_status = sql.connect(
-                    update.effective_message.from_user.id, connect_chat
+                # Nếu nhóm chưa được Owner phê duyệt kết nối -> gửi yêu cầu duyệt
+                if not sql.is_chat_connection_approved(connect_chat_id):
+                    _request_owner_approval(
+                        context,
+                        user,
+                        connect_chat_id,
+                        conn_chat.title or str(connect_chat_id),
+                        update.effective_message,
+                    )
+                    return
+
+                connection_status = _complete_user_connection(
+                    context.bot,
+                    user.id,
+                    connect_chat_id,
+                    conn_chat.title or str(connect_chat_id),
                 )
                 if connection_status:
-                    conn_chat = dispatcher.bot.getChat(
-                        connected(context.bot, update, chat, user.id, need_admin=False)
-                    )
-                    chat_name = conn_chat.title
                     send_message(
                         update.effective_message,
                         "Đã kết nối thành công với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
-                            chat_name
+                            conn_chat.title
                         ),
                         parse_mode=ParseMode.MARKDOWN,
                     )
-                    sql.add_history_conn(user.id, str(conn_chat.id), chat_name)
                 else:
                     send_message(update.effective_message, "Kết nối thất bại!")
             else:
@@ -210,21 +370,35 @@ def connect_chat(update, context):
             chat.id, update.effective_message.from_user.id
         )
         isadmin = getstatusadmin.status in ("administrator", "creator")
-        ismember = getstatusadmin.status in ("member")
+        ismember = getstatusadmin.status in ("member",)
         isallow = sql.allow_connect_to_chat(chat.id)
         if (isadmin) or (isallow and ismember) or (user.id in DRAGONS):
-            connection_status = sql.connect(
-                update.effective_message.from_user.id, chat.id
+            chat_name = chat.title or dispatcher.bot.getChat(chat.id).title
+
+            # Nếu nhóm chưa được Owner phê duyệt kết nối -> gửi yêu cầu duyệt
+            if not sql.is_chat_connection_approved(chat.id):
+                _request_owner_approval(
+                    context,
+                    user,
+                    chat.id,
+                    chat_name,
+                    update.effective_message,
+                )
+                return
+
+            connection_status = _complete_user_connection(
+                context.bot,
+                user.id,
+                chat.id,
+                chat_name,
             )
             if connection_status:
-                chat_name = dispatcher.bot.getChat(chat.id).title
                 send_message(
                     update.effective_message,
                     "Đã kết nối thành công với *{}*.".format(chat_name),
                     parse_mode=ParseMode.MARKDOWN,
                 )
                 try:
-                    sql.add_history_conn(user.id, str(chat.id), chat_name)
                     context.bot.send_message(
                         update.effective_message.from_user.id,
                         "Bạn đã kết nối với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
@@ -232,9 +406,7 @@ def connect_chat(update, context):
                         ),
                         parse_mode="markdown",
                     )
-                except BadRequest:
-                    pass
-                except Unauthorized:
+                except (BadRequest, Unauthorized):
                     pass
             else:
                 send_message(update.effective_message, "Kết nối thất bại!")
@@ -266,11 +438,15 @@ def connected(bot: Bot, update: Update, chat, user_id, need_admin=True):
 
     if chat.type == chat.PRIVATE and sql.get_connected_chat(user_id):
         conn_id = sql.get_connected_chat(user_id).chat_id
+        if not sql.is_chat_connection_approved(conn_id):
+            sql.disconnect(user_id)
+            return False
+
         getstatusadmin = bot.get_chat_member(
             conn_id, update.effective_message.from_user.id
         )
         isadmin = getstatusadmin.status in ("administrator", "creator")
-        ismember = getstatusadmin.status in ("member")
+        ismember = getstatusadmin.status in ("member",)
         isallow = sql.allow_connect_to_chat(conn_id)
 
         if (
@@ -327,6 +503,101 @@ def help_connect_chat(update, context):
         send_message(update.effective_message, CONN_HELP, parse_mode="markdown")
 
 
+def _cancel_timeout_job(context: CallbackContext, target_chat_id: int):
+    job_queue = context.job_queue or (updater.job_queue if updater else None)
+    if job_queue:
+        for job in job_queue.get_jobs_by_name(f"conn_timeout_{target_chat_id}"):
+            job.schedule_removal()
+
+
+def conn_approval_button(update: Update, context: CallbackContext):
+    """Xử lý nút Phê duyệt / Từ chối của Owner (@assttz)."""
+    query = update.callback_query
+    user = update.effective_user
+
+    if not user or user.id != BOT_OWNER_APPROVER_ID:
+        query.answer("⛔ Chỉ chủ sở hữu bot mới có quyền phê duyệt!", show_alert=True)
+        return
+
+    approve_match = re.match(r"^conn_approve\((-?\d+),(\d+)\)$", query.data)
+    reject_match = re.match(r"^conn_reject\((-?\d+),(\d+)\)$", query.data)
+
+    if approve_match:
+        target_chat_id = int(approve_match.group(1))
+        requester_id = int(approve_match.group(2))
+
+        with _PENDING_CONN_LOCK:
+            req = PENDING_CONN_REQUESTS.pop(target_chat_id, None)
+
+        _cancel_timeout_job(context, target_chat_id)
+        sql.set_chat_connection_approved(target_chat_id, True)
+
+        try:
+            chat_obj = context.bot.get_chat(target_chat_id)
+            chat_title = chat_obj.title or str(target_chat_id)
+        except Exception:
+            chat_title = req.get("chat_title", str(target_chat_id)) if req else str(target_chat_id)
+
+        _complete_user_connection(context.bot, requester_id, target_chat_id, chat_title)
+
+        query.answer("Đã phê duyệt kết nối!")
+        query.message.edit_text(
+            f"✅ <b>ĐÃ PHÊ DUYỆT KẾT NỐI</b>\n"
+            f"• Nhóm: <b>{html.escape(chat_title)}</b> (<code>{target_chat_id}</code>)\n"
+            f"• Người yêu cầu: <code>{requester_id}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+        try:
+            context.bot.send_message(
+                chat_id=requester_id,
+                text=(
+                    f"✅ Yêu cầu kết nối với nhóm <b>{html.escape(chat_title)}</b> đã được phê duyệt!\n"
+                    f"Sử dụng <code>/helpconnect</code> để xem các lệnh hỗ trợ từ xa."
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+
+    elif reject_match:
+        target_chat_id = int(reject_match.group(1))
+        requester_id = int(reject_match.group(2))
+
+        with _PENDING_CONN_LOCK:
+            req = PENDING_CONN_REQUESTS.pop(target_chat_id, None)
+
+        _cancel_timeout_job(context, target_chat_id)
+        sql.set_chat_connection_approved(target_chat_id, False)
+
+        chat_title = req.get("chat_title", str(target_chat_id)) if req else str(target_chat_id)
+
+        query.answer("Đã từ chối và rời khỏi nhóm!")
+        query.message.edit_text(
+            f"❌ <b>ĐÃ TỪ CHỐI KẾT NỐI & RỜI NHÓM</b>\n"
+            f"• Nhóm: <b>{html.escape(chat_title)}</b> (<code>{target_chat_id}</code>)\n"
+            f"• Người yêu cầu: <code>{requester_id}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+        try:
+            context.bot.send_message(
+                chat_id=requester_id,
+                text=(
+                    f"❌ Yêu cầu kết nối với nhóm <b>{html.escape(chat_title)}</b> đã bị từ chối. "
+                    f"Bot đã rời khỏi nhóm đó."
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+
+        try:
+            context.bot.leave_chat(target_chat_id)
+        except Exception as exc:
+            LOGGER.warning(f"Không thể rời nhóm {target_chat_id} sau khi từ chối connect: {exc}")
+
+
 def connect_button(update, context):
     query = update.callback_query
     chat = update.effective_chat
@@ -338,27 +609,37 @@ def connect_button(update, context):
     connect_close = query.data == "connect_close"
 
     if connect_match:
-        target_chat = connect_match.group(1)
+        target_chat = int(connect_match.group(1))
         getstatusadmin = context.bot.get_chat_member(target_chat, query.from_user.id)
         isadmin = getstatusadmin.status in ("administrator", "creator")
-        ismember = getstatusadmin.status in ("member")
+        ismember = getstatusadmin.status in ("member",)
         isallow = sql.allow_connect_to_chat(target_chat)
 
         if (isadmin) or (isallow and ismember) or (user.id in DRAGONS):
-            connection_status = sql.connect(query.from_user.id, target_chat)
+            conn_chat = dispatcher.bot.getChat(target_chat)
+            chat_name = conn_chat.title or str(target_chat)
 
-            if connection_status:
-                conn_chat = dispatcher.bot.getChat(
-                    connected(context.bot, update, chat, user.id, need_admin=False)
+            if not sql.is_chat_connection_approved(target_chat):
+                query.answer("Đang gửi yêu cầu phê duyệt tới chủ sở hữu bot...")
+                _request_owner_approval(
+                    context,
+                    query.from_user,
+                    target_chat,
+                    chat_name,
+                    query.message,
                 )
-                chat_name = conn_chat.title
+                return
+
+            connection_status = _complete_user_connection(
+                context.bot, query.from_user.id, target_chat, chat_name
+            )
+            if connection_status:
                 query.message.edit_text(
                     "Đã kết nối thành công với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
                         chat_name
                     ),
                     parse_mode=ParseMode.MARKDOWN,
                 )
-                sql.add_history_conn(user.id, str(conn_chat.id), chat_name)
             else:
                 query.message.edit_text("Kết nối thất bại!")
         else:
@@ -407,8 +688,11 @@ ALLOW_CONNECTIONS_HANDLER = CommandHandler(
 HELP_CONNECT_CHAT_HANDLER = CommandHandler(
     "helpconnect", help_connect_chat, run_async=True
 )
+CONN_APPROVAL_BTN_HANDLER = CallbackQueryHandler(
+    conn_approval_button, pattern=r"^conn_(approve|reject)\(", run_async=True
+)
 CONNECT_BTN_HANDLER = CallbackQueryHandler(
-    connect_button, pattern=r"connect", run_async=True
+    connect_button, pattern=r"^connect", run_async=True
 )
 
 dispatcher.add_handler(CONNECT_CHAT_HANDLER)
@@ -416,4 +700,5 @@ dispatcher.add_handler(CONNECTION_CHAT_HANDLER)
 dispatcher.add_handler(DISCONNECT_CHAT_HANDLER)
 dispatcher.add_handler(ALLOW_CONNECTIONS_HANDLER)
 dispatcher.add_handler(HELP_CONNECT_CHAT_HANDLER)
+dispatcher.add_handler(CONN_APPROVAL_BTN_HANDLER)
 dispatcher.add_handler(CONNECT_BTN_HANDLER)
