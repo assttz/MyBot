@@ -10,6 +10,7 @@ from decimal import Decimal
 from io import BytesIO
 from typing import Dict, List, Optional, Tuple
 
+from cachetools import TTLCache
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from sqlalchemy import BigInteger, Column, Integer, Numeric, String, text
 from sqlalchemy.exc import OperationalError, PendingRollbackError
@@ -73,6 +74,48 @@ RANK_USER_COOLDOWN: Dict[Tuple[int, int], float] = {}
 RANK_COOLDOWN_SECONDS = 30.0
 MAX_RANK_COOLDOWN_ENTRIES = 10000
 _RANK_RENDER_SEMAPHORE = threading.Semaphore(2)
+
+# ==============================================================================
+# CACHE AVATAR ĐÃ RESIZE TRÊN RAM (TTL 15 PHÚT, TỐI ĐA 150 USER ~ 3MB RAM)
+# ==============================================================================
+_AVATAR_CACHE_LOCK = threading.Lock()
+_AVATAR_CACHE: TTLCache = TTLCache(maxsize=150, ttl=900)
+_AVATAR_SIZE = 204
+
+
+def _get_cached_user_avatar(bot, user_id: int) -> Optional[bytes]:
+    """
+    Lấy avatar dạng JPEG bytes đã resize sẵn 204x204 từ RAM.
+    Nếu chưa có trong cache thì tải từ Telegram, thu nhỏ ngay và lưu vào TTLCache.
+    """
+    with _AVATAR_CACHE_LOCK:
+        if user_id in _AVATAR_CACHE:
+            return _AVATAR_CACHE[user_id]
+
+    resized_bytes: Optional[bytes] = None
+    try:
+        photos = bot.get_user_profile_photos(user_id, limit=1)
+        if photos.total_count > 0:
+            # Chọn kích thước trung bình (~320px) thay vì ảnh gốc siêu lớn để tiết kiệm băng thông & RAM
+            photo_sizes = photos.photos[0]
+            chosen_photo = photo_sizes[1] if len(photo_sizes) >= 2 else photo_sizes[-1]
+            file_obj = bot.get_file(chosen_photo.file_id)
+            raw_bytes = bytes(file_obj.download_as_bytearray())
+
+            with Image.open(BytesIO(raw_bytes)) as av_raw:
+                av_resized = av_raw.convert("RGB").resize(
+                    (_AVATAR_SIZE, _AVATAR_SIZE), Image.LANCZOS
+                )
+                out_buf = BytesIO()
+                av_resized.save(out_buf, format="JPEG", quality=88, optimize=True)
+                resized_bytes = out_buf.getvalue()
+    except Exception:
+        resized_bytes = None
+
+    with _AVATAR_CACHE_LOCK:
+        _AVATAR_CACHE[user_id] = resized_bytes
+
+    return resized_bytes
 
 
 def _prune_rank_cooldown(now: float):
@@ -293,8 +336,6 @@ def buffxp_command(update: Update, context: CallbackContext):
     target_id = None
     power_str = ""
 
-    # Trường hợp 1: Chủ nhóm dùng lệnh trong tin nhắn riêng (PM) với bot:
-    # /buffxp <chat_id> <user_id> <x>
     if chat.type == "private":
         if len(args) < 3:
             message.reply_text(
@@ -329,10 +370,7 @@ def buffxp_command(update: Update, context: CallbackContext):
 
         notify_user_id = user.id
 
-    # Trường hợp 2: Chủ nhóm dùng lệnh ngay trong nhóm của mình:
-    # /buffxp @username/id x  (hoặc reply tin nhắn + /buffxp x)
     elif chat.type in ("group", "supergroup"):
-        # Hỗ trợ cả trường hợp Chủ nhóm đang bật chế độ Quản trị viên ẩn danh (1087968824)
         if user.id == 1087968824:
             creator_id = _get_chat_creator_id(chat)
             if not creator_id:
@@ -347,7 +385,6 @@ def buffxp_command(update: Update, context: CallbackContext):
         target_chat_id = chat.id
         target_id, power_str = extract_user_and_text(message, args)
 
-        # Xóa ngay tin nhắn lệnh /buffxp trong nhóm để giữ kín
         try:
             message.delete()
         except Exception:
@@ -472,7 +509,7 @@ def buffxp_command(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# VẼ THẺ CẤP ĐỘ TU TIÊN (CACHE RAM + FULL TIẾNG VIỆT) & LỆNH /rank, /top
+# VẼ THẺ CẤP ĐỘ TU TIÊN (CACHE RAM + XUẤT ẢNH JPG NHẸ) & LỆNH /rank, /top
 # ==============================================================================
 FONT_CACHE_DIR = os.path.join("FallenRobot", "resources", "fonts")
 FONT_URLS = {
@@ -749,7 +786,7 @@ def generate_anime_rank_card(
 
     draw = ImageDraw.Draw(card)
 
-    av_size = 204
+    av_size = _AVATAR_SIZE
     av_x, av_y = 66, 94
 
     if not has_custom_bg:
@@ -762,7 +799,10 @@ def generate_anime_rank_card(
     if avatar_bytes:
         try:
             with Image.open(BytesIO(avatar_bytes)) as av_raw:
-                avatar_img = av_raw.convert("RGBA").resize((av_size, av_size), Image.LANCZOS)
+                if av_raw.size != (av_size, av_size):
+                    avatar_img = av_raw.convert("RGBA").resize((av_size, av_size), Image.LANCZOS)
+                else:
+                    avatar_img = av_raw.convert("RGBA")
         except Exception:
             avatar_img = None
 
@@ -965,9 +1005,10 @@ def generate_anime_rank_card(
         ImageDraw.Draw(g_mask).rounded_rectangle([0, 0, grad_w, grad_h], radius=18, fill=255)
         card.paste(grad_img, (inner_x1, inner_y1), g_mask)
 
+    # Xuất ảnh định dạng JPG tối ưu dung lượng (~60-85KB) thay vì PNG nặng
     bio = BytesIO()
-    bio.name = "rank_card.png"
-    card.convert("RGB").save(bio, format="PNG")
+    bio.name = "rank_card.jpg"
+    card.convert("RGB").save(bio, format="JPEG", quality=88, optimize=True)
     bio.seek(0)
     return bio
 
@@ -1075,15 +1116,7 @@ def rank_command(update: Update, context: CallbackContext):
         else:
             perm_text = "👤 Thành viên thường"
 
-    avatar_bytes = None
-    try:
-        photos = context.bot.get_user_profile_photos(target_id, limit=1)
-        if photos.total_count > 0:
-            file_obj = context.bot.get_file(photos.photos[0][-1].file_id)
-            avatar_bytes = bytes(file_obj.download_as_bytearray())
-    except Exception:
-        pass
-
+    avatar_bytes = _get_cached_user_avatar(context.bot, target_id)
     display_name = user.full_name or user.first_name or str(target_id)
 
     with _RANK_RENDER_SEMAPHORE:
