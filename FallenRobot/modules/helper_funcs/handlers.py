@@ -3,7 +3,7 @@ from telegram import Update
 from telegram.ext import CommandHandler, Filters, MessageHandler, RegexHandler
 
 import FallenRobot.modules.sql.blacklistusers_sql as sql
-from FallenRobot import ALLOW_EXCL, DEMONS, DEV_USERS, DRAGONS, TIGERS, WOLVES
+from FallenRobot import ALLOW_EXCL, DEMONS, DEV_USERS, DRAGONS, OWNER_ID, TIGERS, WOLVES
 
 if ALLOW_EXCL:
     CMD_STARTERS = ("/", "!")
@@ -14,25 +14,23 @@ else:
 class AntiSpam:
     def __init__(self):
         self.whitelist = (
-            (DEV_USERS or [])
+            [OWNER_ID]
+            + (DEV_USERS or [])
             + (DRAGONS or [])
             + (WOLVES or [])
             + (DEMONS or [])
             + (TIGERS or [])
         )
-        # Values are HIGHLY experimental, its recommended you pay attention to our commits as we will be adjusting the values over time with what suits best.
-        Duration.CUSTOM = 15  # Custom duration, 15 seconds
-        self.sec_limit = Rate(6, Duration.CUSTOM)  # 6 / Per 15 Seconds
-        self.min_limit = Rate(20, Duration.MINUTE)  # 20 / Per minute
-        self.hour_limit = Rate(100, Duration.HOUR)  # 100 / Per hour
-        self.daily_limit = Rate(1000, Duration.DAY)  # 1000 / Per day
+        Duration.CUSTOM = 15
+        self.sec_limit = Rate(6, Duration.CUSTOM)
+        self.min_limit = Rate(20, Duration.MINUTE)
+        self.hour_limit = Rate(100, Duration.HOUR)
+        self.daily_limit = Rate(1000, Duration.DAY)
         self.rates = [self.sec_limit, self.min_limit, self.hour_limit, self.daily_limit]
         self.limiter = Limiter(self.rates)
 
     def check_user(self, user):
-        """
-        Return True if user is to be ignored else False
-        """
+        """Trả về True nếu user bị giới hạn tần suất spam."""
         if user in self.whitelist:
             return False
         try:
@@ -46,6 +44,17 @@ SpamChecker = AntiSpam()
 MessageHandlerChecker = AntiSpam()
 
 
+def _is_globally_blocked(update: Update) -> bool:
+    """Kiểm tra người gửi có nằm trong danh sách /block toàn cục của Owner không."""
+    try:
+        user = update.effective_user
+        if not user or user.id == OWNER_ID:
+            return False
+        return sql.is_user_blacklisted(user.id)
+    except Exception:
+        return False
+
+
 class CustomCommandHandler(CommandHandler):
     def __init__(self, command, callback, admin_ok=False, allow_edit=False, **kwargs):
         super().__init__(command, callback, **kwargs)
@@ -57,16 +66,14 @@ class CustomCommandHandler(CommandHandler):
 
     def check_update(self, update):
         if isinstance(update, Update) and update.effective_message:
-            message = update.effective_message
+            if _is_globally_blocked(update):
+                return False
 
+            message = update.effective_message
             try:
                 user_id = update.effective_user.id
-            except:
+            except Exception:
                 user_id = None
-
-            if user_id:
-                if sql.is_user_blacklisted(user_id):
-                    return False
 
             if message.text and len(message.text) > 1:
                 fst_word = message.text.split(None, 1)[0]
@@ -112,6 +119,11 @@ class CustomRegexHandler(RegexHandler):
     def __init__(self, pattern, callback, friendly="", **kwargs):
         super().__init__(pattern, callback, **kwargs)
 
+    def check_update(self, update):
+        if isinstance(update, Update) and _is_globally_blocked(update):
+            return None
+        return super().check_update(update)
+
 
 class CustomMessageHandler(MessageHandler):
     def __init__(self, filters, callback, friendly="", allow_edit=False, **kwargs):
@@ -121,6 +133,8 @@ class CustomMessageHandler(MessageHandler):
                 Filters.update.edited_message | Filters.update.edited_channel_post
             )
 
-        def check_update(self, update):
-            if isinstance(update, Update) and update.effective_message:
-                return self.filters(update)
+    def check_update(self, update):
+        if isinstance(update, Update) and update.effective_message:
+            if _is_globally_blocked(update):
+                return None
+            return self.filters(update)
