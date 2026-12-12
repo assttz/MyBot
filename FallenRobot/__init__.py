@@ -5,9 +5,6 @@ import time
 
 import spamwatch
 import telegram.ext as tg
-from aiohttp import ClientSession
-from Python_ARQ import ARQ
-from SibylSystem import PsychoPass
 
 StartTime = time.time()
 
@@ -193,16 +190,9 @@ else:
         sw = None
         LOGGER.warning("Không thể kết nối đến SpamWatch API.")
 
-if SIBYL_KEY:
-    try:
-        psycho = PsychoPass(SIBYL_KEY)
-    except Exception:
-        psycho = None
-else:
-    psycho = None
-
-aiohttpsession = ClientSession()
-arq = ARQ(ARQ_API_URL, ARQ_API_KEY, aiohttpsession)
+psycho = None
+aiohttpsession = None
+arq = None
 
 updater = tg.Updater(TOKEN, workers=WORKERS, use_context=True)
 dispatcher = updater.dispatcher
