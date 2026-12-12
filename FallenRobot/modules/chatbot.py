@@ -3,10 +3,11 @@ import os
 import re
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Deque, Dict, List, Optional, Tuple
 
 import requests
+from requests.adapters import HTTPAdapter
 from telegram import (
     CallbackQuery,
     Chat,
@@ -41,11 +42,11 @@ BACKUP_OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 BACKUP_CLOUDFLARE_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
 CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 
-# Danh sách model ưu tiên theo từng nhà cung cấp (tự động thử lần lượt nếu 404/lỗi)
+# Danh sách model ưu tiên theo từng nhà cung cấp (đã loại bỏ các model Gemini 2.x)
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
 ]
 
 GROQ_MODELS = [
@@ -93,10 +94,17 @@ SYSTEM_PROMPT = (
     "[thở dài], [Tên], [From Thư] hay bất cứ thứ gì trong ngoặc vuông)."
 )
 
-# Chỉ lưu lịch sử 18 tin nhắn gần nhất giữa người dùng và [From Thư] cho từng chat_id
-MAX_HISTORY_MESSAGES = 18
-MAX_TRACKED_CHATS = 1000
-CHAT_HISTORIES: Dict[int, Deque[dict]] = {}
+# ==============================================================================
+# TỐI ƯU BỘ NHỚ LỊCH SỬ HỘI THOẠI TRÊN RAM (18 TIN + TTL 30 PHÚT + LRU + CẮT TOKEN)
+# ==============================================================================
+MAX_HISTORY_MESSAGES = 18          # Lưu 18 tin nhắn gần nhất giữa người dùng và [From Thư]
+MAX_HISTORY_MSG_CHARS = 350        # Giới hạn ký tự mỗi tin trong lịch sử để tiết kiệm RAM & token
+MAX_MERGED_USER_CHARS = 500        # Giới hạn khi gộp nhiều tin user liên tiếp
+HISTORY_TTL_SECONDS = 1800.0       # Tự xóa ngữ cảnh cũ nếu nhóm im lặng quá 30 phút
+MAX_TRACKED_CHATS = 300            # Tối đa 300 nhóm lưu ngữ cảnh đồng thời trên RAM
+
+# {chat_id: {"messages": deque[dict], "updated_at": float}}
+CHAT_HISTORIES: "OrderedDict[int, dict]" = OrderedDict()
 HISTORY_LOCK = threading.RLock()
 
 # Chống spam gọi AI: tối đa 1 lượt / 6 giây / người và 12 lượt / phút / nhóm (dọn dẹp theo TTL)
@@ -105,7 +113,12 @@ AI_USER_LAST_CALL: Dict[Tuple[int, int], float] = {}
 AI_CHAT_CALL_TIMESTAMPS: Dict[int, Deque[float]] = {}
 AI_USER_COOLDOWN_SEC = 6.0
 AI_CHAT_MAX_PER_MIN = 12
-MAX_AI_USER_CACHE = 10000
+MAX_AI_USER_CACHE = 5000
+
+# Tái sử dụng HTTP connection pool để giảm độ trễ TLS handshake
+_HTTP_SESSION = requests.Session()
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=0)
+_HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 
 # Bộ đếm luân phiên cho key chính và key phụ
 TURN_LOCK = threading.Lock()
@@ -114,6 +127,28 @@ BACKUP_TURN_COUNTER = 0
 
 USING_BACKUP_MODE = False
 LAST_ADMIN_NOTIFY_TS = 0.0
+
+
+def _compact_history_text(text: str, max_chars: int = MAX_HISTORY_MSG_CHARS) -> str:
+    """Nén khoảng trắng thừa và cắt gọn tin nhắn quá dài để tiết kiệm RAM và token."""
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[: max_chars - 1].rstrip() + "…"
+
+
+def _prune_expired_histories(now: float):
+    """Dọn dẹp các lịch sử hội thoại đã hết hạn 30 phút hoặc vượt trần 300 nhóm."""
+    expired_cids = [
+        cid
+        for cid, entry in CHAT_HISTORIES.items()
+        if (now - entry.get("updated_at", 0.0)) >= HISTORY_TTL_SECONDS
+    ]
+    for cid in expired_cids:
+        CHAT_HISTORIES.pop(cid, None)
+
+    while len(CHAT_HISTORIES) >= MAX_TRACKED_CHATS:
+        CHAT_HISTORIES.popitem(last=False)
 
 
 def _prune_ai_user_calls(now: float):
@@ -236,14 +271,19 @@ def _format_thu_reply(
 
 
 def _get_history(chat_id: int) -> List[dict]:
+    now = time.time()
     with HISTORY_LOCK:
-        if chat_id not in CHAT_HISTORIES:
-            if len(CHAT_HISTORIES) >= MAX_TRACKED_CHATS:
-                oldest_chat = next(iter(CHAT_HISTORIES))
-                CHAT_HISTORIES.pop(oldest_chat, None)
-            CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
+        entry = CHAT_HISTORIES.get(chat_id)
+        if not entry:
+            return []
+
+        if (now - entry.get("updated_at", 0.0)) >= HISTORY_TTL_SECONDS:
+            CHAT_HISTORIES.pop(chat_id, None)
+            return []
+
+        CHAT_HISTORIES.move_to_end(chat_id)
         valid_history = []
-        for item in CHAT_HISTORIES[chat_id]:
+        for item in entry["messages"]:
             role = item.get("role")
             content = item.get("content", "")
             if role == "user" and content:
@@ -254,20 +294,40 @@ def _get_history(chat_id: int) -> List[dict]:
 
 
 def _append_history(chat_id: int, role: str, content: str):
-    if not content:
+    if not content or role not in ("user", "assistant"):
         return
     if role == "assistant" and not content.startswith(BOT_REPLY_PREFIX):
         return
-    if role not in ("user", "assistant"):
+
+    compact_content = _compact_history_text(content, MAX_HISTORY_MSG_CHARS)
+    if not compact_content:
         return
 
+    now = time.time()
     with HISTORY_LOCK:
-        if chat_id not in CHAT_HISTORIES:
-            if len(CHAT_HISTORIES) >= MAX_TRACKED_CHATS:
-                oldest_chat = next(iter(CHAT_HISTORIES))
-                CHAT_HISTORIES.pop(oldest_chat, None)
-            CHAT_HISTORIES[chat_id] = deque(maxlen=MAX_HISTORY_MESSAGES)
-        CHAT_HISTORIES[chat_id].append({"role": role, "content": content})
+        entry = CHAT_HISTORIES.get(chat_id)
+        if entry and (now - entry.get("updated_at", 0.0)) >= HISTORY_TTL_SECONDS:
+            CHAT_HISTORIES.pop(chat_id, None)
+            entry = None
+
+        if entry is None:
+            _prune_expired_histories(now)
+            entry = {
+                "messages": deque(maxlen=MAX_HISTORY_MESSAGES),
+                "updated_at": now,
+            }
+            CHAT_HISTORIES[chat_id] = entry
+
+        msgs: Deque[dict] = entry["messages"]
+        entry["updated_at"] = now
+        CHAT_HISTORIES.move_to_end(chat_id)
+
+        # Gộp tin nhắn nếu lượt cuối cùng cũng là user để đảm bảo xen kẽ user/assistant chuẩn
+        if role == "user" and msgs and msgs[-1]["role"] == "user":
+            merged = f"{msgs[-1]['content']} | {compact_content}"
+            msgs[-1]["content"] = _compact_history_text(merged, MAX_MERGED_USER_CHARS)
+        else:
+            msgs.append({"role": role, "content": compact_content})
 
 
 def _is_limit_error(status_code: int, body_text: str) -> bool:
@@ -312,7 +372,7 @@ def _call_gemini(history: List[dict], api_key: str) -> Tuple[Optional[str], bool
             f"{model_name}:generateContent?key={api_key}"
         )
         try:
-            resp = requests.post(url, json=payload, timeout=15)
+            resp = _HTTP_SESSION.post(url, json=payload, timeout=15)
             if resp.status_code != 200:
                 if _is_limit_error(resp.status_code, resp.text):
                     any_limited = True
@@ -355,7 +415,7 @@ def _call_groq(history: List[dict], api_key: str) -> Tuple[Optional[str], bool]:
             "max_tokens": 650,
         }
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=15)
+            resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=15)
             if resp.status_code != 200:
                 if _is_limit_error(resp.status_code, resp.text):
                     any_limited = True
@@ -404,7 +464,7 @@ def _call_openrouter(history: List[dict]) -> Optional[str]:
             "max_tokens": 650,
         }
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=18)
+            resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=18)
             if resp.status_code != 200:
                 LOGGER.warning(
                     f"OpenRouter ({model_name}) trả về mã {resp.status_code}: {resp.text[:200]}"
@@ -449,7 +509,7 @@ def _call_cloudflare(history: List[dict]) -> Optional[str]:
     }
 
     try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=18)
+        resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=18)
         if resp.status_code != 200:
             LOGGER.warning(
                 f"Cloudflare Workers AI trả về mã {resp.status_code}: {resp.text[:200]}"
@@ -512,12 +572,13 @@ def _generate_ai_reply(
     global USING_BACKUP_MODE
 
     if replied_thu_msg and replied_thu_msg.startswith(BOT_REPLY_PREFIX):
+        compact_replied = _compact_history_text(replied_thu_msg, MAX_HISTORY_MSG_CHARS)
         current_hist = _get_history(chat_id)
         if not any(
-            m["role"] == "assistant" and m["content"] == replied_thu_msg
+            m["role"] == "assistant" and m["content"] == compact_replied
             for m in current_hist
         ):
-            _append_history(chat_id, "assistant", replied_thu_msg)
+            _append_history(chat_id, "assistant", compact_replied)
 
     formatted_user_msg = f"{sender_name} nói: {user_text}"
     _append_history(chat_id, "user", formatted_user_msg)
@@ -580,6 +641,8 @@ def fallenrm(update: Update, context: CallbackContext) -> str:
     if match:
         chat: Optional[Chat] = update.effective_chat
         sql.set_fallen(chat.id)
+        with HISTORY_LOCK:
+            CHAT_HISTORIES.pop(chat.id, None)
         query.answer("Đã tắt Chatbot AI!")
         update.effective_message.edit_text(
             "Đã <b>tắt</b> chế độ trò chuyện AI của Thư bởi {}.".format(
