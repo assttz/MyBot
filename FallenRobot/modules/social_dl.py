@@ -11,7 +11,6 @@ from requests.adapters import HTTPAdapter
 from sqlalchemy import Boolean, Column, String
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from telegram import InputMediaPhoto, ParseMode, Update
-from telegram.error import BadRequest
 from telegram.ext import CallbackContext, CommandHandler, Filters, MessageHandler
 from telegram.utils.helpers import mention_html
 
@@ -28,8 +27,8 @@ APIFY_API_KEY = os.environ.get("APIFY_API_KEY", "").strip()
 RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY", "").strip()
 RAPIDAPI_HOST = os.environ.get("RAPIDAPI_HOST", "").strip()
 
-MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024  # Giới hạn 48MB (dưới ngưỡng 50MB của Telegram Bot API)
-DL_USER_COOLDOWN = 6.0
+MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024  # Giới hạn 48MB (dưới ngưỡng 50MB của Telegram)
+DL_USER_COOLDOWN = 5.0
 _DL_SEMAPHORE = threading.Semaphore(2)
 
 _HTTP_SESSION = requests.Session()
@@ -117,6 +116,7 @@ _USER_LAST_DL: Dict[Tuple[int, int], float] = {}
 
 
 def _report_dl_api_error(bot, provider: str, detail: str):
+    LOGGER.warning(f"[SocialDL] Lỗi {provider}: {detail}")
     if not OWNER_ID or not bot:
         return
     now = time.time()
@@ -157,7 +157,7 @@ def _check_user_dl_cooldown(chat_id: int, user_id: int) -> bool:
 # NHẬN DIỆN LINK MẠNG XÃ HỘI
 # ==============================================================================
 SUPPORTED_URL_REGEX = re.compile(
-    r"(https?://(?:www\.|m\.|vm\.|vt\.|v\.|open\.|music\.)?"
+    r"(https?://(?:www\.|m\.|vm\.|vt\.|v\.|open\.|music\.|mobile\.)?"
     r"(?:tiktok\.com|douyin\.com|twitter\.com|x\.com|instagram\.com|"
     r"facebook\.com|fb\.watch|reddit\.com|redd\.it|threads\.net|threads\.com|"
     r"capcut\.com|soundcloud\.com|spotify\.com)/[^\s<>\"']+)",
@@ -190,19 +190,8 @@ def _detect_platform(url: str) -> str:
     return "Social"
 
 
-# Cấu trúc kết quả chuẩn:
-# {
-#   "media_type": "video" | "photos" | "audio",
-#   "urls": [str, ...],
-#   "caption": str,
-#   "author": str,
-#   "title": str,
-#   "platform": str,
-# }
-
-
 # ==============================================================================
-# CÁC BỘ PHÂN GIẢI LINK (COBALT / NGUỒN MIỄN PHÍ / APIFY / RAPIDAPI)
+# CÁC BỘ PHÂN GIẢI LINK (COBALT / NGUỒN MIỄN PHÍ / RAPIDAPI / APIFY)
 # ==============================================================================
 def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
     """Sử dụng Cobalt API self-host (ghcr.io/imputnet/cobalt:latest) nếu có cấu hình COBALT_API_URL."""
@@ -230,7 +219,7 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
             f"{COBALT_API_URL}/",
             headers=headers,
             json=payload,
-            timeout=16,
+            timeout=35,  # Chờ đủ lâu nếu container Cobalt Render Free đang cold start
         )
         if resp.status_code != 200:
             _report_dl_api_error(bot, "Cobalt API", f"HTTP {resp.status_code}: {resp.text[:140]}")
@@ -269,24 +258,27 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
                     "title": "",
                     "platform": platform,
                 }
+        LOGGER.info(f"[SocialDL] Cobalt trả về status={status} cho {url}: {str(data)[:160]}")
     except Exception as exc:
         _report_dl_api_error(bot, "Cobalt API", str(exc))
     return None
 
 
-def _resolve_tiktok_tikwm(url: str) -> Optional[dict]:
-    """Lấy video MP4 không logo hoặc album ảnh + caption TikTok qua TikWM."""
+def _resolve_tiktok_or_douyin_tikwm(url: str, platform: str) -> Optional[dict]:
+    """Lấy video MP4 không logo hoặc album ảnh + caption TikTok/Douyin qua TikWM."""
     try:
         resp = _HTTP_SESSION.post(
             "https://www.tikwm.com/api/",
             data={"url": url, "hd": 1},
             headers={"User-Agent": _DEFAULT_UA},
-            timeout=14,
+            timeout=15,
         )
         if resp.status_code != 200:
+            LOGGER.warning(f"[SocialDL] TikWM HTTP {resp.status_code} cho {url}")
             return None
         res = resp.json()
         if res.get("code") != 0 or not res.get("data"):
+            LOGGER.info(f"[SocialDL] TikWM không hỗ trợ link {url}: {res.get('msg')}")
             return None
 
         d = res["data"]
@@ -301,7 +293,7 @@ def _resolve_tiktok_tikwm(url: str) -> Optional[dict]:
                 "caption": caption,
                 "author": author,
                 "title": "",
-                "platform": "TikTok",
+                "platform": platform,
             }
 
         video_url = d.get("hdplay") or d.get("play") or d.get("wmplay")
@@ -314,57 +306,87 @@ def _resolve_tiktok_tikwm(url: str) -> Optional[dict]:
                 "caption": caption,
                 "author": author,
                 "title": "",
-                "platform": "TikTok",
+                "platform": platform,
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.warning(f"[SocialDL] Lỗi TikWM: {exc}")
     return None
 
 
 def _resolve_twitter_fx(url: str) -> Optional[dict]:
-    """Lấy video/GIF hoặc ảnh + nội dung bài viết X/Twitter qua FxTwitter API miễn phí."""
+    """Lấy video/GIF hoặc ảnh + nội dung bài viết X/Twitter qua FxTwitter / VxTwitter."""
     match = re.search(r"(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)", url, flags=re.IGNORECASE)
     if not match:
         return None
     screen_name, status_id = match.group(1), match.group(2)
-    try:
-        resp = _HTTP_SESSION.get(
-            f"https://api.fxtwitter.com/{screen_name}/status/{status_id}",
-            headers={"User-Agent": _DEFAULT_UA},
-            timeout=12,
-        )
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        tweet = data.get("tweet") or {}
-        author = (tweet.get("author") or {}).get("name") or screen_name
-        caption = (tweet.get("text") or "").strip()
-        media = tweet.get("media") or {}
 
-        videos = media.get("videos") or []
-        if videos and videos[0].get("url"):
-            return {
-                "media_type": "video",
-                "urls": [videos[0]["url"]],
-                "caption": caption,
-                "author": author,
-                "title": "",
-                "platform": "X (Twitter)",
-            }
+    for api_base in ("https://api.fxtwitter.com", "https://api.vxtwitter.com"):
+        try:
+            resp = _HTTP_SESSION.get(
+                f"{api_base}/{screen_name}/status/{status_id}",
+                headers={"User-Agent": _DEFAULT_UA},
+                timeout=12,
+            )
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            tweet = data.get("tweet") or data
+            author_obj = tweet.get("author")
+            author = (
+                author_obj.get("name")
+                if isinstance(author_obj, dict)
+                else (tweet.get("user_name") or screen_name)
+            )
+            caption = (tweet.get("text") or "").strip()
 
-        photos = media.get("photos") or []
-        photo_urls = [p["url"] for p in photos if p.get("url")]
-        if photo_urls:
-            return {
-                "media_type": "photos",
-                "urls": photo_urls[:10],
-                "caption": caption,
-                "author": author,
-                "title": "",
-                "platform": "X (Twitter)",
-            }
-    except Exception:
-        pass
+            media = tweet.get("media") or {}
+            videos = media.get("videos") or []
+            if videos and videos[0].get("url"):
+                return {
+                    "media_type": "video",
+                    "urls": [videos[0]["url"]],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": "X (Twitter)",
+                }
+
+            photos = media.get("photos") or []
+            photo_urls = [p["url"] for p in photos if p.get("url")]
+            if photo_urls:
+                return {
+                    "media_type": "photos",
+                    "urls": photo_urls[:10],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": "X (Twitter)",
+                }
+
+            # Định dạng VxTwitter media_extended
+            ext_media = tweet.get("media_extended") or []
+            vid_ext = [m["url"] for m in ext_media if m.get("type") in ("video", "gif") and m.get("url")]
+            if vid_ext:
+                return {
+                    "media_type": "video",
+                    "urls": [vid_ext[0]],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": "X (Twitter)",
+                }
+            img_ext = [m["url"] for m in ext_media if m.get("type") == "image" and m.get("url")]
+            if img_ext:
+                return {
+                    "media_type": "photos",
+                    "urls": img_ext[:10],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": "X (Twitter)",
+                }
+        except Exception as exc:
+            LOGGER.warning(f"[SocialDL] Lỗi {api_base}: {exc}")
     return None
 
 
@@ -373,7 +395,12 @@ def _resolve_reddit_json(url: str) -> Optional[dict]:
     try:
         clean_url = url.split("?")[0].rstrip("/")
         if "redd.it/" in clean_url and "v.redd.it" not in clean_url:
-            r_head = _HTTP_SESSION.get(clean_url, headers={"User-Agent": _DEFAULT_UA}, timeout=10, allow_redirects=True)
+            r_head = _HTTP_SESSION.get(
+                clean_url,
+                headers={"User-Agent": _DEFAULT_UA},
+                timeout=10,
+                allow_redirects=True,
+            )
             clean_url = r_head.url.split("?")[0].rstrip("/")
 
         resp = _HTTP_SESSION.get(
@@ -410,25 +437,90 @@ def _resolve_reddit_json(url: str) -> Optional[dict]:
                 "title": "",
                 "platform": "Reddit",
             }
-    except Exception:
-        pass
+    except Exception as exc:
+        LOGGER.warning(f"[SocialDL] Lỗi Reddit JSON: {exc}")
+    return None
+
+
+def _resolve_via_rapidapi(bot, url: str, platform: str) -> Optional[dict]:
+    """Dự phòng qua RapidAPI All-in-One Social Downloader."""
+    if not RAPIDAPI_KEY:
+        return None
+
+    host = (
+        RAPIDAPI_HOST
+        if (RAPIDAPI_HOST and "network-as-code" not in RAPIDAPI_HOST)
+        else "social-download-all-in-one.p.rapidapi.com"
+    )
+    endpoint = f"https://{host}/v1/social/autolink"
+    headers = {
+        "x-rapidapi-key": RAPIDAPI_KEY,
+        "x-rapidapi-host": host,
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = _HTTP_SESSION.post(endpoint, headers=headers, json={"url": url}, timeout=16)
+        if resp.status_code != 200:
+            _report_dl_api_error(bot, f"RapidAPI ({host})", f"HTTP {resp.status_code}: {resp.text[:140]}")
+            return None
+
+        data = resp.json()
+        medias = data.get("medias") or []
+        if not medias:
+            LOGGER.info(f"[SocialDL] RapidAPI không tìm thấy media cho {url}")
+            return None
+
+        title = (data.get("title") or "").strip()
+        author = (data.get("author") or "").strip()
+
+        if platform in ("Spotify", "SoundCloud"):
+            aud = next((m["url"] for m in medias if m.get("type") == "audio" and m.get("url")), None)
+            if aud:
+                return {
+                    "media_type": "audio",
+                    "urls": [aud],
+                    "caption": title,
+                    "author": author,
+                    "title": title or platform,
+                    "platform": platform,
+                }
+
+        vids = [m for m in medias if m.get("type") == "video" and m.get("url")]
+        if vids:
+            return {
+                "media_type": "video",
+                "urls": [vids[0]["url"]],
+                "caption": title,
+                "author": author,
+                "title": "",
+                "platform": platform,
+            }
+
+        imgs = [m["url"] for m in medias if m.get("type") == "image" and m.get("url")]
+        if imgs:
+            return {
+                "media_type": "photos",
+                "urls": imgs[:10],
+                "caption": title,
+                "author": author,
+                "title": "",
+                "platform": platform,
+            }
+    except Exception as exc:
+        _report_dl_api_error(bot, f"RapidAPI ({host})", str(exc))
     return None
 
 
 def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
-    """Sử dụng Apify API làm nguồn dự phòng đa nền tảng (IG, FB, Douyin, TikTok, Threads, CapCut, Spotify)."""
+    """Sử dụng Apify API làm nguồn dự phòng đa nền tảng."""
     if not APIFY_API_KEY:
         return None
 
-    # Chọn Actor phù hợp theo nền tảng
     actor_map = {
         "Instagram": ("apify~instagram-reel-scraper", {"username": [url], "resultsLimit": 1}),
         "Facebook": ("apify~facebook-reels-scraper", {"startUrls": [{"url": url}], "resultsLimit": 1}),
         "TikTok": ("clockworks~free-tiktok-scraper", {"postURLs": [url], "resultsPerPage": 1}),
-        "Douyin": ("natanielsantos~douyin-scraper", {"postUrls": [url], "maxItems": 1}),
         "Threads": ("apify~threads-scraper", {"startUrls": [{"url": url}], "maxItems": 1}),
-        "Spotify": ("augeas~spotify-track-downloader", {"urls": [url]}),
-        "SoundCloud": ("augeas~soundcloud-downloader", {"urls": [url]}),
     }
 
     actor_cfg = actor_map.get(platform)
@@ -443,8 +535,7 @@ def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
     try:
         resp = _HTTP_SESSION.post(endpoint, json=run_input, timeout=28)
         if resp.status_code not in (200, 201):
-            if resp.status_code in (401, 402, 403):
-                _report_dl_api_error(bot, f"Apify ({platform})", f"HTTP {resp.status_code}: {resp.text[:140]}")
+            _report_dl_api_error(bot, f"Apify ({platform})", f"HTTP {resp.status_code}: {resp.text[:140]}")
             return None
 
         items = resp.json()
@@ -465,17 +556,6 @@ def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
             or (item.get("authorMeta") or {}).get("name")
             or ""
         )
-
-        audio_url = item.get("audioUrl") or item.get("downloadUrl") or item.get("mp3Url")
-        if platform in ("Spotify", "SoundCloud") and audio_url:
-            return {
-                "media_type": "audio",
-                "urls": [audio_url],
-                "caption": caption,
-                "author": author,
-                "title": item.get("title") or item.get("name") or platform,
-                "platform": platform,
-            }
 
         video_url = (
             item.get("videoUrl")
@@ -506,91 +586,15 @@ def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
                 "platform": platform,
             }
     except Exception as exc:
-        LOGGER.debug(f"Apify ({platform}) không trích xuất được {url}: {exc}")
-    return None
-
-
-def _resolve_via_rapidapi(bot, url: str, platform: str) -> Optional[dict]:
-    """Dự phòng qua RapidAPI All-in-One Social Downloader."""
-    if not RAPIDAPI_KEY:
-        return None
-
-    # Nếu user cấu hình host chuyên tải social thì dùng, ngược lại dùng host All-in-One phổ biến
-    host = (
-        RAPIDAPI_HOST
-        if (RAPIDAPI_HOST and "network-as-code" not in RAPIDAPI_HOST)
-        else "social-download-all-in-one.p.rapidapi.com"
-    )
-    endpoint = f"https://{host}/v1/social/autolink"
-    headers = {
-        "x-rapidapi-key": RAPIDAPI_KEY,
-        "x-rapidapi-host": host,
-        "Content-Type": "application/json",
-    }
-    try:
-        resp = _HTTP_SESSION.post(endpoint, headers=headers, json={"url": url}, timeout=15)
-        if resp.status_code != 200:
-            if resp.status_code in (401, 403, 429):
-                _report_dl_api_error(bot, f"RapidAPI ({host})", f"HTTP {resp.status_code}: {resp.text[:140]}")
-            return None
-
-        data = resp.json()
-        medias = data.get("medias") or []
-        if not medias:
-            return None
-
-        title = (data.get("title") or "").strip()
-        author = (data.get("author") or "").strip()
-
-        if platform in ("Spotify", "SoundCloud"):
-            aud = next((m["url"] for m in medias if m.get("type") == "audio" and m.get("url")), None)
-            if aud:
-                return {
-                    "media_type": "audio",
-                    "urls": [aud],
-                    "caption": title,
-                    "author": author,
-                    "title": title or platform,
-                    "platform": platform,
-                }
-
-        vids = [m for m in medias if m.get("type") == "video" and m.get("url")]
-        if vids:
-            best_vid = vids[0]["url"]
-            return {
-                "media_type": "video",
-                "urls": [best_vid],
-                "caption": title,
-                "author": author,
-                "title": "",
-                "platform": platform,
-            }
-
-        imgs = [m["url"] for m in medias if m.get("type") == "image" and m.get("url")]
-        if imgs:
-            return {
-                "media_type": "photos",
-                "urls": imgs[:10],
-                "caption": title,
-                "author": author,
-                "title": "",
-                "platform": platform,
-            }
-    except Exception as exc:
-        LOGGER.debug(f"RapidAPI lỗi với {url}: {exc}")
+        LOGGER.warning(f"[SocialDL] Apify ({platform}) lỗi với {url}: {exc}")
     return None
 
 
 def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
     """Điều phối luồng phân giải link theo thứ tự tối ưu tốc độ & độ ổn định."""
-    # 1. Thử Cobalt self-host trước nếu đã cấu hình
-    res = _resolve_via_cobalt(bot, url, platform)
-    if res:
-        return res
-
-    # 2. Nguồn miễn phí chuyên biệt cho từng nền tảng
-    if platform == "TikTok":
-        res = _resolve_tiktok_tikwm(url)
+    # 1. Nguồn miễn phí siêu nhanh cho TikTok / Douyin / X / Reddit
+    if platform in ("TikTok", "Douyin"):
+        res = _resolve_tiktok_or_douyin_tikwm(url, platform)
         if res:
             return res
     elif platform == "X (Twitter)":
@@ -602,7 +606,12 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
         if res:
             return res
 
-    # 3. Nguồn dự phòng RapidAPI & Apify (cho Douyin, IG Reels, FB Reels, CapCut, Threads, Spotify, SoundCloud...)
+    # 2. Cobalt self-host (nếu đã cấu hình COBALT_API_URL)
+    res = _resolve_via_cobalt(bot, url, platform)
+    if res:
+        return res
+
+    # 3. Nguồn dự phòng RapidAPI & Apify
     res = _resolve_via_rapidapi(bot, url, platform)
     if res:
         return res
@@ -618,7 +627,6 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
 # TẢI LUỒNG AN TOÀN RAM & GỬI MEDIA LÊN TELEGRAM
 # ==============================================================================
 def _download_stream_to_bytesio(media_url: str, filename: str) -> Optional[BytesIO]:
-    """Tải tệp qua stream vào BytesIO có kiểm tra giới hạn 48MB chống tràn RAM Render."""
     try:
         with _HTTP_SESSION.get(
             media_url,
@@ -694,10 +702,8 @@ def _send_resolved_media(
     if not urls:
         return False
 
-    # 1. Video MP4
     if mtype == "video":
         vid_url = urls[0]
-        # Ưu tiên gửi trực tiếp qua URL (tốn 0MB RAM trên Render)
         try:
             bot.send_video(
                 chat_id=chat_id,
@@ -709,10 +715,9 @@ def _send_resolved_media(
                 skip_cleanup=True,
             )
             return True
-        except Exception:
-            pass
+        except Exception as exc:
+            LOGGER.info(f"[SocialDL] Gửi trực tiếp URL video thất bại ({exc}), chuyển sang tải stream...")
 
-        # Dự phòng tải stream về RAM rồi upload lên Telegram
         bio = _download_stream_to_bytesio(vid_url, "video.mp4")
         if bio:
             try:
@@ -726,13 +731,12 @@ def _send_resolved_media(
                     skip_cleanup=True,
                 )
                 return True
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.warning(f"[SocialDL] Upload stream video thất bại: {exc}")
             finally:
                 bio.close()
         return False
 
-    # 2. Album ảnh / Ảnh đơn (Slideshow TikTok, IG, Threads, X, Reddit)
     if mtype == "photos":
         if len(urls) == 1:
             try:
@@ -767,7 +771,6 @@ def _send_resolved_media(
         except Exception:
             return False
 
-    # 3. Nhạc / Audio (SoundCloud, Spotify)
     if mtype == "audio":
         aud_url = urls[0]
         title = media_info.get("title") or "Audio"
@@ -834,6 +837,7 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
 
     target_url = match.group(1).rstrip(".,;:!?)\"'")
     platform = _detect_platform(target_url)
+    LOGGER.info(f"[SocialDL] Phát hiện link {platform} từ user {user.id} trong chat {chat.id}: {target_url}")
 
     if not _check_user_dl_cooldown(chat.id, user.id):
         return
@@ -849,9 +853,9 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
 
         resolved = _resolve_social_media(context.bot, target_url, platform)
         if not resolved:
+            LOGGER.warning(f"[SocialDL] Không trích xuất được media cho link: {target_url}")
             return
 
-        # Giữ lại lời nhắn kèm theo của người gửi (nếu họ có viết thêm chữ ngoài link)
         extra_note = SUPPORTED_URL_REGEX.sub("", text).strip()
         sender_name = user.full_name or user.first_name or str(user.id)
         sender_mention = mention_html(user.id, html.escape(sender_name))
@@ -865,8 +869,7 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
             extra_user_note=extra_note,
         )
 
-        # Phương án B: Xóa tin nhắn gốc chứa link (nếu không còn nội dung quan trọng khác)
-        # và đăng trực tiếp video/ảnh/audio kèm caption + tên người gửi
+        # Phương án B: Xóa tin nhắn gốc chứa link và đăng trực tiếp media + caption
         deleted_original = False
         try:
             message.delete()
@@ -883,8 +886,9 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
             reply_to_id=reply_id,
         )
 
-        # Nếu gửi media thất bại sau khi lỡ xóa tin gốc thì gửi lại link để không mất nội dung của thành viên
-        if not sent_ok and deleted_original:
+        if sent_ok:
+            LOGGER.info(f"[SocialDL] Đã gửi thành công {platform} ({resolved['media_type']}) vào nhóm {chat.id}")
+        elif deleted_original:
             try:
                 context.bot.send_message(
                     chat_id=chat.id,
@@ -932,7 +936,10 @@ def autodl_toggle_command(update: Update, context: CallbackContext):
             parse_mode=ParseMode.HTML,
         )
     else:
-        message.reply_text("Tham số không hợp lệ. Vui lòng chọn: <code>/autodl on</code> hoặc <code>/autodl off</code>", parse_mode=ParseMode.HTML)
+        message.reply_text(
+            "Tham số không hợp lệ. Vui lòng chọn: <code>/autodl on</code> hoặc <code>/autodl off</code>",
+            parse_mode=ParseMode.HTML,
+        )
 
 
 __mod_name__ = "Tải Media"
