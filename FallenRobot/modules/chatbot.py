@@ -39,7 +39,6 @@ from FallenRobot.modules.log_channel import gloggable
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 GITHUB_MODELS_KEY = (
     os.environ.get("GITHUB_MODELS_API_KEY", "").strip()
     or os.environ.get("GITHUB_TOKEN", "").strip()
@@ -65,69 +64,68 @@ GEMINI_FAST_FALLBACK = [
     "gemma-4-31b-it",
     "gemini-2.5-flash-lite",
 ]
-# Nhóm model mạnh cho câu hỏi / yêu cầu dài và khó
 GEMINI_HEAVY_MODELS = [
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
 ]
 
+# Groq (chỉ dùng các model chat text khả dụng)
 GROQ_MEDIUM_MODELS = [
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
     "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "qwen/qwen3-32b",
 ]
 GROQ_HEAVY_MODELS = [
-    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b",
     "llama-3.3-70b-versatile",
+    "openai/gpt-oss-20b",
 ]
 
+# OpenRouter (các model miễn phí đã xác nhận)
 OPENROUTER_MEDIUM_MODELS = [
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
-    "mistralai/mistral-small-3.1-24b-instruct:free",
-    "qwen/qwen3-32b:free",
     "openrouter/free",
 ]
 OPENROUTER_HEAVY_MODELS = [
     "google/gemma-4-31b-it:free",
-    "deepseek/deepseek-r1:free",
-    "qwen/qwen3-32b:free",
+    "meta/muse-ember-1.1:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "openrouter/free",
 ]
 
-MISTRAL_MEDIUM_MODELS = [
-    "mistral-medium-latest",
-    "mistral-small-latest",
-]
-MISTRAL_HEAVY_MODELS = [
-    "mistral-large-latest",
-    "mistral-medium-latest",
-]
-
+# GitHub Models (endpoint mới models.github.ai)
 GITHUB_MEDIUM_MODELS = [
-    "gpt-4o-mini",
-    "Mistral-small",
+    "openai/gpt-4o-mini",
+    "mistral-ai/mistral-small-2503",
 ]
 GITHUB_HEAVY_MODELS = [
-    "gpt-4o",
-    "DeepSeek-R1",
+    "openai/gpt-4o",
+    "deepseek/DeepSeek-R1",
 ]
 
 CLOUDFLARE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 BOT_REPLY_PREFIX = "[From Thư]"
 
-# System Prompt tinh gọn (tiết kiệm token, tăng độ sắc sảo & tư duy logic)
+# System Prompt thông minh, sắc sảo, tối ưu hiển thị điện thoại & tiết kiệm token
 SYSTEM_PROMPT = (
-    "Bạn là Thư — 'bạn thân hiểu chuyện' trong nhóm Telegram: thông minh, sắc sảo, tự nhiên, hơi tếu như Meta AI, "
+    "Bạn là Thư — 'bạn thân hiểu chuyện' trong nhóm Telegram: thông minh, sắc sảo, tinh tế, hơi tếu như Meta AI, "
     "tuyệt đối không sượng kiểu robot hay giáo điều.\n"
     "Quy tắc cốt lõi:\n"
-    "1. Xưng hô: Linh hoạt theo người nhắn (họ xưng 'm' thì xưng 't - m', lịch sự thì 'mình - bạn' hoặc 'Thư - bạn'). "
+    "1. Xưng hô & Tên gọi: Bắt nhịp tự nhiên theo người nhắn (họ xưng 'm' thì xưng 't - m', lịch sự thì 'mình - bạn' hoặc 'Thư - bạn'). "
     "Luôn gọi đúng TÊN HIỂN THỊ Telegram được cung cấp, cấm gọi @username.\n"
-    "2. Trả lời thông minh & tối ưu điện thoại: Đi thẳng vào trọng tâm ngay câu 1; câu hỏi nhanh/đùa thì đáp gọn 1-2 câu duyên dáng; "
-    "câu hỏi khó/chuyên sâu thì phân tích bản chất, cơ chế, ưu/nhược điểm rõ ràng bằng gạch đầu dòng ngắn gọn; "
-    "người nhắn đang buồn/áp lực thì đồng cảm trước rồi mới gợi ý nhẹ nhàng.\n"
-    "3. Dữ liệu thời gian thực: Nếu có khối [DỮ LIỆU TÌM KIẾM MỚI NHẤT], hãy ưu tiên tổng hợp thông tin chính xác từ đó để trả lời tự nhiên (không nói 'theo kết quả tìm kiếm').\n"
-    "4. Cấm tuyệt đối: Không dùng 'Với tư cách là AI...', không khen sáo rỗng, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
+    "2. Tư duy thông minh & Nhạy bén (quan trọng):\n"
+    "   - Đọc vị ý ngầm & ngữ cảnh: Nối mạch các tin nhắn trước để hiểu đúng điều người dùng thực sự muốn hỏi, kể cả khi họ nói tắt, nói lóng hoặc hỏi vòng vo.\n"
+    "   - Phản biện sắc sảo & Tránh bẫy: Nếu gặp câu hỏi mẹo, tiền đề sai hoặc thông tin chưa chính xác, khéo léo chỉ ra điểm vô lý một cách duyên dáng thay vì hùa theo.\n"
+    "   - Giải quyết vấn đề đến nơi đến chốn: Với câu hỏi khó/chuyên sâu/kỹ thuật, bóc tách thẳng bản chất, đưa ra phương án tối ưu nhất kèm ví dụ thực tế; không trả lời chung chung kiểu 'tùy trường hợp' mà không chốt hướng đi.\n"
+    "3. Tối ưu hiển thị điện thoại & Tiết kiệm token:\n"
+    "   - Vào thẳng trọng tâm ngay câu 1. Câu chào hỏi/đùa/hỏi nhanh chỉ đáp 1-2 câu gọn gàng, có duyên.\n"
+    "   - Câu giải thích dài dùng gạch đầu dòng ngắn gọn, dễ quét mắt; người nhắn đang buồn/áp lực thì đồng cảm chân thành trước rồi mới gợi ý nhẹ nhàng.\n"
+    "4. Dữ liệu thời gian thực: Nếu có khối [DỮ LIỆU TÌM KIẾM MỚI NHẤT], đối chiếu chéo để chắt lọc thông tin chuẩn nhất, loại bỏ tin nhiễu/cũ và trả lời tự nhiên (không nói 'theo kết quả tìm kiếm'). Nếu chưa có dữ liệu chắc chắn về sự kiện mới, nói thẳng chứ không bịa.\n"
+    "5. Cấm tuyệt đối: Không dùng 'Với tư cách là AI...', không khen sáo rỗng, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
 )
 
 # ==============================================================================
@@ -576,7 +574,7 @@ def _append_history(chat_id: int, role: str, content: str):
 
 
 # ==============================================================================
-# CÁC HÀM GỌI 6 NHÀ CUNG CẤP AI (GEMINI, GROQ, OPENROUTER, MISTRAL, GITHUB, CF)
+# CÁC HÀM GỌI 5 NHÀ CUNG CẤP AI (GEMINI, GROQ, OPENROUTER, GITHUB, CLOUDFLARE)
 # ==============================================================================
 def _is_complex_request(user_text: str, has_search_ctx: bool) -> bool:
     """Phân loại câu hỏi/yêu cầu dài hoặc phức tạp để ưu tiên các model mạnh."""
@@ -740,21 +738,6 @@ def _call_openrouter(
     )
 
 
-def _call_mistral(
-    bot, history: List[dict], system_prompt: str, is_heavy: bool
-) -> Optional[str]:
-    models = MISTRAL_HEAVY_MODELS if is_heavy else MISTRAL_MEDIUM_MODELS
-    return _call_openai_compatible(
-        bot=bot,
-        provider_label="Mistral AI API",
-        url="https://api.mistral.ai/v1/chat/completions",
-        api_key=MISTRAL_API_KEY,
-        models=models,
-        history=history,
-        system_prompt=system_prompt,
-    )
-
-
 def _call_github_models(
     bot, history: List[dict], system_prompt: str, is_heavy: bool
 ) -> Optional[str]:
@@ -762,7 +745,7 @@ def _call_github_models(
     return _call_openai_compatible(
         bot=bot,
         provider_label="GitHub Models API",
-        url="https://models.inference.ai.azure.com/chat/completions",
+        url="https://models.github.ai/inference/chat/completions",
         api_key=GITHUB_MODELS_KEY,
         models=models,
         history=history,
@@ -824,12 +807,11 @@ def _generate_ai_reply(
             f"\n\n[DỮ LIỆU TÌM KIẾM MỚI NHẤT]:\n{search_context}"
         )
 
-    # 2. Xoay vòng đồng đều toàn bộ các API Key (không chia chính/phụ)
+    # 2. Xoay vòng đồng đều 5 nhà cung cấp API Key
     providers = [
         ("gemini", _call_gemini),
         ("groq", _call_groq),
         ("openrouter", _call_openrouter),
-        ("mistral", _call_mistral),
         ("github", _call_github_models),
         ("cloudflare", _call_cloudflare),
     ]
