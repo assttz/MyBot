@@ -552,6 +552,7 @@ def _build_lobby_text(game: WerewolfGame) -> str:
         f"{title}{vip_line}\n"
         f"• Số người chơi: <b>{len(game.player_order)}/{MAX_PLAYERS}</b> (Tối thiểu {MIN_PLAYERS})\n"
         f"• Danh sách tham gia:\n{players_str}\n\n"
+        f"💡 <i>Bấm nút <b>Tham gia</b> bên dưới hoặc <b>Reply tin nhắn này</b> kèm lệnh <code>/thamgiamasoi</code> để vào phòng.</i>\n"
         f"⚠️ <i>Người chơi cần bấm /start với bot ở chat riêng ít nhất 1 lần trước khi tham gia.\n"
         f"Phòng tự hủy sau 10 phút nếu không đủ người.</i>"
     )
@@ -633,8 +634,83 @@ def _refresh_vote_board(bot, game: WerewolfGame, force: bool = False):
 
 
 # ==============================================================================
-# LỆNH QUẢN TRỊ & TRA CỨU LUẬT: /masoi, /masoivip, /huymasoi, /tamdungvan, /luatmasoi
+# LỆNH QUẢN TRỊ, THAM GIA & TRA CỨU LUẬT
 # ==============================================================================
+def thamgiamasoi_command(update: Update, context: CallbackContext):
+    """Tham gia phòng chờ Ma Sói bằng cách reply tin nhắn thông báo tạo room của bot."""
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+
+    if not chat or not user or not message or user.is_bot:
+        return
+
+    if chat.type not in ("group", "supergroup"):
+        message.reply_text(
+            f"{GAME_PREFIX} Lệnh /thamgiamasoi chỉ sử dụng được trong nhóm chat!",
+            skip_cleanup=True,
+        )
+        return
+
+    with GAMES_LOCK:
+        game = ACTIVE_GAMES.get(chat.id)
+        if not game or game.phase != "LOBBY":
+            message.reply_text(
+                f"{GAME_PREFIX} Hiện không có phòng chờ Ma Sói nào đang mở trong nhóm!",
+                skip_cleanup=True,
+            )
+            return
+
+        reply_msg = message.reply_to_message
+        if not reply_msg or reply_msg.message_id != game.lobby_msg_id:
+            message.reply_text(
+                f"{GAME_PREFIX} Vui lòng <b>Reply (trả lời) trực tiếp tin nhắn thông báo mở phòng Ma Sói</b> của bot kèm lệnh <code>/thamgiamasoi</code> để tham gia!",
+                parse_mode=ParseMode.HTML,
+                skip_cleanup=True,
+            )
+            return
+
+        if user.id in game.players:
+            message.reply_text(
+                f"{GAME_PREFIX} {mention_html(user.id, html.escape(user.first_name or str(user.id)))} đã có mặt trong phòng chờ rồi!",
+                parse_mode=ParseMode.HTML,
+                skip_cleanup=True,
+            )
+            return
+
+        if len(game.player_order) >= MAX_PLAYERS:
+            message.reply_text(
+                f"{GAME_PREFIX} Phòng chờ đã đủ tối đa {MAX_PLAYERS} người chơi!",
+                skip_cleanup=True,
+            )
+            return
+
+        can_pm = _send_pm_safe(
+            context.bot,
+            user.id,
+            f"{GAME_PREFIX} ✅ Bạn đã tham gia phòng Ma Sói tại nhóm <b>{html.escape(game.chat_title)}</b>! Hãy chờ Quản trị viên bắt đầu ván.",
+        )
+        if not can_pm:
+            message.reply_text(
+                f"{GAME_PREFIX} {mention_html(user.id, html.escape(user.first_name or str(user.id)))}, vui lòng mở chat riêng với @{BOT_USERNAME} và bấm <code>/start</code> trước khi tham gia!",
+                parse_mode=ParseMode.HTML,
+                skip_cleanup=True,
+            )
+            return
+
+        num = len(game.player_order) + 1
+        display_name = user.full_name or user.first_name or str(user.id)
+        game.players[user.id] = PlayerState(user.id, display_name, num)
+        game.player_order.append(user.id)
+        _update_lobby_message(context.bot, game)
+
+    message.reply_text(
+        f"{GAME_PREFIX} ✅ {mention_html(user.id, html.escape(display_name))} đã tham gia phòng Ma Sói (<b>#{num}</b>)!",
+        parse_mode=ParseMode.HTML,
+        skip_cleanup=True,
+    )
+
+
 def luatmasoi_command(update: Update, context: CallbackContext):
     """Hiển thị tóm tắt luật chơi & 26 vai trò Ma Sói."""
     chat = update.effective_chat
@@ -646,6 +722,7 @@ def luatmasoi_command(update: Update, context: CallbackContext):
         f"{GAME_PREFIX} 🐺 <b>LUẬT CHƠI & BỘ BÀI 26 VAI TRÒ MA SÓI</b>\n\n"
         f"📌 <b>1. Quy tắc chung:</b>\n"
         f"• Số người chơi: <b>5 – 30 người</b> (cần nhắn <code>/start</code> với bot ở chat riêng trước khi tham gia).\n"
+        f"• Cách vào phòng: Bấm nút <b>Tham gia</b> hoặc <b>Reply tin nhắn mở phòng của bot</b> kèm lệnh <code>/thamgiamasoi</code>.\n"
         f"• Ban đêm (<b>{NIGHT_DURATION_SECONDS}s</b>): Các vai chức năng thao tác qua nút bấm ở chat riêng; bầy Sói vote kín cùng nhau.\n"
         f"• Ban ngày: Thảo luận <b>{DISCUSS_DURATION_SECONDS}s</b> ➔ Bỏ phiếu treo cổ <b>{VOTE_DURATION_SECONDS}s</b> "
         f"(<b>Reply tin nhắn thông báo treo cổ của bot</b> kèm số thứ tự, tin nhắn tự xóa để ẩn vote; không reply coi như skip).\n"
@@ -2042,8 +2119,9 @@ __help__ = """
  ❍ /tamdungvan*:* Tạm dừng hoặc tiếp tục ván Ma Sói đang diễn ra.
 
 *Lệnh chung & Luật chơi:*
+ ❍ /thamgiamasoi*:* Reply tin nhắn thông báo mở phòng của bot để tham gia ván (bổ sung song song với nút Tham gia).
  ❍ /luatmasoi*:* Xem tóm tắt luật chơi và chức năng 26 vai trò.
- • Người chơi cần nhắn `/start` với bot ở chat riêng trước khi bấm *Tham gia*.
+ • Người chơi cần nhắn `/start` với bot ở chat riêng trước khi tham gia.
  • Người chết sẽ bị ẩn vai trò, không tiết lộ nguyên nhân chết và bị khóa chat đến hết ván (Admin được nhắc giữ yên lặng).
  • Ban ngày: Thảo luận 45 giây, sau đó *Reply tin nhắn thông báo treo cổ của bot* kèm số thứ tự để bỏ phiếu (tin nhắn tự xóa để ẩn vote; không reply coi như skip).
  • Thưởng XP Tu Tiên: Phe thắng *+250 XP*, tất cả người tham gia *+100 XP*.
@@ -2051,6 +2129,7 @@ __help__ = """
 
 MASOI_HANDLER = CommandHandler("masoi", masoi_command, filters=Filters.chat_type.groups, run_async=True)
 MASOIVIP_HANDLER = CommandHandler("masoivip", masoivip_command, filters=Filters.chat_type.groups, run_async=True)
+THAMGIAMASOI_HANDLER = CommandHandler("thamgiamasoi", thamgiamasoi_command, filters=Filters.chat_type.groups, run_async=True)
 HUYMASOI_HANDLER = CommandHandler("huymasoi", huymasoi_command, filters=Filters.chat_type.groups, run_async=True)
 TAMDUNG_HANDLER = CommandHandler("tamdungvan", tamdungvan_command, filters=Filters.chat_type.groups, run_async=True)
 LUATMASOI_HANDLER = CommandHandler("luatmasoi", luatmasoi_command, run_async=True)
@@ -2065,6 +2144,7 @@ WW_GROUP_MSG_HANDLER = MessageHandler(
 dispatcher.add_handler(WW_CMD_GUARD_HANDLER, group=-2)
 dispatcher.add_handler(MASOI_HANDLER)
 dispatcher.add_handler(MASOIVIP_HANDLER)
+dispatcher.add_handler(THAMGIAMASOI_HANDLER)
 dispatcher.add_handler(HUYMASOI_HANDLER)
 dispatcher.add_handler(TAMDUNG_HANDLER)
 dispatcher.add_handler(LUATMASOI_HANDLER)
