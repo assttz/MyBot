@@ -29,6 +29,7 @@ from FallenRobot.modules.helper_funcs.chat_status import (
 )
 from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
 from FallenRobot.modules.log_channel import gloggable, loggable
+from FallenRobot.modules.sql.approve_sql import is_approved
 
 
 @connection_status
@@ -70,7 +71,7 @@ def ban(update: Update, context: CallbackContext) -> str:
         message.reply_text("Tôi không thể tự cấm chính mình!")
         return log_message
 
-    if member and is_user_ban_protected(chat, user_id, member) and user.id not in DEV_USERS:
+    if is_user_ban_protected(chat, user_id, member) and user.id not in DEV_USERS:
         if user_id == OWNER_ID:
             message.reply_text("Không thể cấm chủ sở hữu bot!")
         elif user_id in DEV_USERS:
@@ -81,8 +82,8 @@ def ban(update: Update, context: CallbackContext) -> str:
             message.reply_text("Người dùng này thuộc đội ngũ hỗ trợ, không thể cấm.")
         elif user_id in TIGERS:
             message.reply_text("Người dùng này thuộc danh sách ưu tiên, không thể cấm.")
-        elif user_id in WOLVES:
-            message.reply_text("Người dùng này có quyền miễn nhiễm lệnh cấm!")
+        elif user_id in WOLVES or is_approved(chat.id, user_id):
+            message.reply_text("Người dùng này nằm trong Whitelist (miễn nhiễm lệnh cấm)!")
         else:
             message.reply_text("Người dùng này là Quản trị viên nên không thể bị cấm.")
         return log_message
