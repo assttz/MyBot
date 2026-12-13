@@ -940,11 +940,11 @@ def track_admin_commands(update: Update, context: CallbackContext):
 
 # ==============================================================================
 # TỰ ĐỘNG XÓA TIN NHẮN HỆ THỐNG TRƯỚC ĐÓ CỦA BOT
-# (BẢO VỆ TUYỆT ĐỐI CÁC TIN NHẮN CỦA CHATBOT BẮT ĐẦU BẰNG "[From Thư]")
+# (BẢO VỆ TUYỆT ĐỐI MỌI TIN NHẮN CỦA BOT BẮT ĐẦU BẰNG "[...]" Ở TẤT CẢ MODULE)
 # ==============================================================================
 LAST_BOT_MSG = {}
-PROTECTED_CHATBOT_PREFIX = "[From Thư]"
-PROTECTED_CHATBOT_MSG_IDS = set()
+PROTECTED_BRACKET_RE = re.compile(r"^\[[^\]]+\]")
+PROTECTED_BOT_MSG_IDS = set()
 
 _orig_bot_send_message = Bot.send_message
 _orig_bot_send_photo = Bot.send_photo
@@ -954,8 +954,18 @@ _orig_bot_send_document = Bot.send_document
 _orig_bot_delete_message = Bot.delete_message
 
 
-def _is_protected_chatbot_text(text_val) -> bool:
-    return isinstance(text_val, str) and text_val.lstrip().startswith(PROTECTED_CHATBOT_PREFIX)
+def _is_protected_bracket_text(text_val) -> bool:
+    if not isinstance(text_val, str):
+        return False
+    stripped = text_val.lstrip()
+    return bool(PROTECTED_BRACKET_RE.match(stripped))
+
+
+def _register_protected_msg(chat_id, sent_msg):
+    if sent_msg and isinstance(chat_id, int):
+        PROTECTED_BOT_MSG_IDS.add((chat_id, sent_msg.message_id))
+        if len(PROTECTED_BOT_MSG_IDS) > 5000:
+            PROTECTED_BOT_MSG_IDS.pop()
 
 
 def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
@@ -965,7 +975,7 @@ def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
             if (
                 prev_msg_id
                 and prev_msg_id != sent_msg.message_id
-                and (chat_id, prev_msg_id) not in PROTECTED_CHATBOT_MSG_IDS
+                and (chat_id, prev_msg_id) not in PROTECTED_BOT_MSG_IDS
             ):
                 try:
                     _orig_bot_delete_message(
@@ -985,15 +995,13 @@ def _track_and_cleanup_bot_msg(bot_instance, chat_id, sent_msg):
 def _wrapped_bot_send_message(self, *args, **kwargs):
     skip_cleanup = kwargs.pop("skip_cleanup", False)
     text_val = kwargs.get("text") if "text" in kwargs else (args[1] if len(args) > 1 else None)
-    is_chatbot_msg = _is_protected_chatbot_text(text_val)
+    is_protected = _is_protected_bracket_text(text_val)
 
     sent = _orig_bot_send_message(self, *args, **kwargs)
 
     chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
-    if is_chatbot_msg and sent and isinstance(chat_id, int):
-        PROTECTED_CHATBOT_MSG_IDS.add((chat_id, sent.message_id))
-        if len(PROTECTED_CHATBOT_MSG_IDS) > 5000:
-            PROTECTED_CHATBOT_MSG_IDS.pop()
+    if is_protected:
+        _register_protected_msg(chat_id, sent)
         return sent
 
     if not skip_cleanup:
@@ -1007,43 +1015,71 @@ def _wrapped_bot_delete_message(self, *args, **kwargs):
         kwargs.get("message_id") if "message_id" in kwargs else (args[1] if len(args) > 1 else None)
     )
     if isinstance(chat_id, int) and isinstance(message_id, int):
-        if (chat_id, message_id) in PROTECTED_CHATBOT_MSG_IDS:
+        if (chat_id, message_id) in PROTECTED_BOT_MSG_IDS:
             return True
     return _orig_bot_delete_message(self, *args, **kwargs)
 
 
 def _wrapped_bot_send_photo(self, *args, **kwargs):
     skip_cleanup = kwargs.pop("skip_cleanup", False)
+    caption_val = kwargs.get("caption")
+    is_protected = _is_protected_bracket_text(caption_val)
+
     sent = _orig_bot_send_photo(self, *args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    if is_protected:
+        _register_protected_msg(chat_id, sent)
+        return sent
+
     if not skip_cleanup:
-        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
         _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_video(self, *args, **kwargs):
     skip_cleanup = kwargs.pop("skip_cleanup", False)
+    caption_val = kwargs.get("caption")
+    is_protected = _is_protected_bracket_text(caption_val)
+
     sent = _orig_bot_send_video(self, *args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    if is_protected:
+        _register_protected_msg(chat_id, sent)
+        return sent
+
     if not skip_cleanup:
-        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
         _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_animation(self, *args, **kwargs):
     skip_cleanup = kwargs.pop("skip_cleanup", False)
+    caption_val = kwargs.get("caption")
+    is_protected = _is_protected_bracket_text(caption_val)
+
     sent = _orig_bot_send_animation(self, *args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    if is_protected:
+        _register_protected_msg(chat_id, sent)
+        return sent
+
     if not skip_cleanup:
-        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
         _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
 
 def _wrapped_bot_send_document(self, *args, **kwargs):
     skip_cleanup = kwargs.pop("skip_cleanup", False)
+    caption_val = kwargs.get("caption")
+    is_protected = _is_protected_bracket_text(caption_val)
+
     sent = _orig_bot_send_document(self, *args, **kwargs)
+    chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
+    if is_protected:
+        _register_protected_msg(chat_id, sent)
+        return sent
+
     if not skip_cleanup:
-        chat_id = kwargs.get("chat_id") if "chat_id" in kwargs else (args[0] if args else None)
         _track_and_cleanup_bot_msg(self, chat_id, sent)
     return sent
 
