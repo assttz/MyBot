@@ -85,6 +85,11 @@ def warn(
     if is_user_admin(chat, user.id):
         return ""
 
+    if is_approved(chat.id, user.id):
+        if warner:
+            message.reply_text("Người dùng này nằm trong Whitelist nên không thể bị cảnh cáo.")
+        return ""
+
     if user.id in TIGERS:
         if warner:
             message.reply_text("Người dùng thuộc danh sách ưu tiên, không thể cảnh cáo.")
@@ -248,11 +253,12 @@ def warn_user(update: Update, context: CallbackContext) -> str:
     warner: Optional[User] = update.effective_user
 
     user_id, reason = extract_user_and_text(message, args)
-    if message.text.lower().startswith("/dwarn") and message.reply_to_message:
-        try:
-            message.reply_to_message.delete()
-        except BadRequest:
-            pass
+    if user_id and not is_approved(chat.id, user_id):
+        if message.text.lower().startswith("/dwarn") and message.reply_to_message:
+            try:
+                message.reply_to_message.delete()
+            except BadRequest:
+                pass
 
     if user_id:
         target_user = _resolve_target_user(chat, user_id)
