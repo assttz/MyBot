@@ -154,7 +154,7 @@ def _check_user_dl_cooldown(chat_id: int, user_id: int) -> bool:
 
 
 # ==============================================================================
-# NHẬN DIỆN LINK MẠNG XÃ HỘI
+# NHẬN DIỆN & MỞ RỘNG LINK MẠNG XÃ HỘI
 # ==============================================================================
 SUPPORTED_URL_REGEX = re.compile(
     r"(https?://(?:www\.|m\.|vm\.|vt\.|v\.|open\.|music\.|mobile\.)?"
@@ -190,8 +190,32 @@ def _detect_platform(url: str) -> str:
     return "Social"
 
 
+def _expand_short_url(url: str) -> str:
+    """Bung các link rút gọn (vt.tiktok.com, vm.tiktok.com, v.douyin.com, fb.watch, redd.it) sang link đầy đủ."""
+    if not re.search(
+        r"(?:vt\.|vm\.|v\.)(?:tiktok|douyin)\.com|fb\.watch|redd\.it",
+        url,
+        flags=re.IGNORECASE,
+    ):
+        return url
+    try:
+        resp = _HTTP_SESSION.get(
+            url,
+            headers={"User-Agent": _DEFAULT_UA},
+            timeout=10,
+            allow_redirects=True,
+        )
+        final_url = (resp.url or "").split("?")[0]
+        if final_url and final_url.startswith("http"):
+            LOGGER.info(f"[SocialDL] Bung link rút gọn {url} -> {final_url}")
+            return final_url
+    except Exception as exc:
+        LOGGER.warning(f"[SocialDL] Không bung được link rút gọn {url}: {exc}")
+    return url
+
+
 # ==============================================================================
-# CÁC BỘ PHÂN GIẢI LINK (COBALT / NGUỒN MIỄN PHÍ / RAPIDAPI / APIFY)
+# CÁC BỘ PHÂN GIẢI LINK (NGUỒN MIỄN PHÍ / COBALT / RAPIDAPI / APIFY)
 # ==============================================================================
 def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
     """Sử dụng Cobalt API self-host (ghcr.io/imputnet/cobalt:latest) nếu có cấu hình COBALT_API_URL."""
@@ -219,7 +243,7 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
             f"{COBALT_API_URL}/",
             headers=headers,
             json=payload,
-            timeout=35,  # Chờ đủ lâu nếu container Cobalt Render Free đang cold start
+            timeout=35,
         )
         if resp.status_code != 200:
             _report_dl_api_error(bot, "Cobalt API", f"HTTP {resp.status_code}: {resp.text[:140]}")
@@ -363,7 +387,6 @@ def _resolve_twitter_fx(url: str) -> Optional[dict]:
                     "platform": "X (Twitter)",
                 }
 
-            # Định dạng VxTwitter media_extended
             ext_media = tweet.get("media_extended") or []
             vid_ext = [m["url"] for m in ext_media if m.get("type") in ("video", "gif") and m.get("url")]
             if vid_ext:
@@ -394,15 +417,6 @@ def _resolve_reddit_json(url: str) -> Optional[dict]:
     """Lấy video/ảnh + tiêu đề bài viết Reddit qua endpoint .json công cộng."""
     try:
         clean_url = url.split("?")[0].rstrip("/")
-        if "redd.it/" in clean_url and "v.redd.it" not in clean_url:
-            r_head = _HTTP_SESSION.get(
-                clean_url,
-                headers={"User-Agent": _DEFAULT_UA},
-                timeout=10,
-                allow_redirects=True,
-            )
-            clean_url = r_head.url.split("?")[0].rstrip("/")
-
         resp = _HTTP_SESSION.get(
             f"{clean_url}.json",
             headers={"User-Agent": "Mozilla/5.0 (compatible; TelegramMediaBot/1.0)"},
@@ -592,6 +606,8 @@ def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
 
 def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
     """Điều phối luồng phân giải link theo thứ tự tối ưu tốc độ & độ ổn định."""
+    url = _expand_short_url(url)
+
     # 1. Nguồn miễn phí siêu nhanh cho TikTok / Douyin / X / Reddit
     if platform in ("TikTok", "Douyin"):
         res = _resolve_tiktok_or_douyin_tikwm(url, platform)
