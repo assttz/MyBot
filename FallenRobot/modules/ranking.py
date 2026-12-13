@@ -1,17 +1,21 @@
 import atexit
+import base64
 import html
 import math
 import os
 import threading
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
 from decimal import Decimal
 from io import BytesIO
 from typing import Dict, List, Optional, Tuple
 
+import requests
 from cachetools import TTLCache
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from requests.adapters import HTTPAdapter
 from sqlalchemy import BigInteger, Column, Integer, Numeric, String, text
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from telegram import ParseMode, Update
@@ -19,11 +23,33 @@ from telegram.error import BadRequest, Unauthorized
 from telegram.ext import CallbackContext, CommandHandler, Filters, MessageHandler
 from telegram.utils.helpers import mention_html
 
-from FallenRobot import LOGGER, dispatcher, updater
+from FallenRobot import LOGGER, OWNER_ID, dispatcher, updater
 from FallenRobot.modules.helper_funcs.chat_status import is_user_admin
 from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
 from FallenRobot.modules.sql import BASE, SESSION
 from FallenRobot.modules.sql.approve_sql import is_approved
+
+# ==============================================================================
+# CÔNG TẮC BẬT / TẮT THẺ ẢNH CẤP ĐỘ (ĐANG KHÓA - ĐỔI THÀNH True ĐỂ MỞ LẠI SAU)
+# ==============================================================================
+ENABLE_RANK_CARD_IMAGE = False
+
+# ==============================================================================
+# CẤU HÌNH API KEYS RENDER / CHỈNH SỬA ẢNH TỪ BIẾN MÔI TRƯỜNG RENDER
+# ==============================================================================
+POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
+CLOUDFLARE_API_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
+CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+HUGGINGFACE_API_KEY = os.environ.get("HUGGINGFACE_API_KEY", "").strip()
+
+_IMG_API_LOCK = threading.Lock()
+_IMG_API_INDEX = 0
+_IMG_ERR_REPORT_TS: Dict[str, float] = {}
+_IMG_ERR_COOLDOWN = 900.0
+
+_HTTP_SESSION = requests.Session()
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=0)
+_HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 
 
 # ==============================================================================
@@ -83,11 +109,39 @@ _AVATAR_CACHE: TTLCache = TTLCache(maxsize=150, ttl=900)
 _AVATAR_SIZE = 204
 
 
+def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
+    """Gửi thông báo lỗi API key render ảnh về chat riêng với Owner."""
+    if not OWNER_ID or not bot:
+        return
+
+    now = time.time()
+    err_key = f"ranking:{provider_name}"
+    with _IMG_API_LOCK:
+        last_ts = _IMG_ERR_REPORT_TS.get(err_key, 0.0)
+        if (now - last_ts) < _IMG_ERR_COOLDOWN:
+            return
+        if len(_IMG_ERR_REPORT_TS) > 50:
+            _IMG_ERR_REPORT_TS.clear()
+        _IMG_ERR_REPORT_TS[err_key] = now
+
+    safe_detail = html.escape((detail or "Không có phản hồi / Timeout")[:280])
+    msg_text = (
+        f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE RANKING (TU TIÊN)</b>\n\n"
+        f"• <b>Nhà cung cấp:</b> {html.escape(provider_name)}\n"
+        f"• <b>Chi tiết lỗi:</b> <code>{safe_detail}</code>\n"
+        f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang API render ảnh khác hoặc dùng bộ vẽ dự phòng."
+    )
+    try:
+        bot.send_message(
+            chat_id=int(OWNER_ID),
+            text=msg_text,
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as exc:
+        LOGGER.warning(f"Không thể gửi báo lỗi API Ranking về Owner: {exc}")
+
+
 def _get_cached_user_avatar(bot, user_id: int) -> Optional[bytes]:
-    """
-    Lấy avatar dạng JPEG bytes đã resize sẵn 204x204 từ RAM.
-    Nếu chưa có trong cache thì tải từ Telegram, thu nhỏ ngay và lưu vào TTLCache.
-    """
     with _AVATAR_CACHE_LOCK:
         if user_id in _AVATAR_CACHE:
             return _AVATAR_CACHE[user_id]
@@ -96,7 +150,6 @@ def _get_cached_user_avatar(bot, user_id: int) -> Optional[bytes]:
     try:
         photos = bot.get_user_profile_photos(user_id, limit=1)
         if photos.total_count > 0:
-            # Chọn kích thước trung bình (~320px) thay vì ảnh gốc siêu lớn để tiết kiệm băng thông & RAM
             photo_sizes = photos.photos[0]
             chosen_photo = photo_sizes[1] if len(photo_sizes) >= 2 else photo_sizes[-1]
             file_obj = bot.get_file(chosen_photo.file_id)
@@ -119,7 +172,6 @@ def _get_cached_user_avatar(bot, user_id: int) -> Optional[bytes]:
 
 
 def _prune_rank_cooldown(now: float):
-    """Chỉ xóa các mục hồi chiêu đã hết hạn 30s; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
     expired_keys = [
         k for k, ts in RANK_USER_COOLDOWN.items() if (now - ts) >= RANK_COOLDOWN_SECONDS
     ]
@@ -156,7 +208,6 @@ CULTIVATION_REALMS = [
 
 
 def flush_xp_buffer_to_db():
-    """Ghi toàn bộ XP & số tin nhắn đang tích lũy trong RAM xuống PostgreSQL trong 1 giao dịch duy nhất."""
     with BUFFER_LOCK:
         if not XP_WRITE_BUFFER:
             return
@@ -217,13 +268,21 @@ def xp_required_for_level(n: int) -> int:
     return 100 + 20 * (n - 1) + 5 * ((n - 1) ** 2)
 
 
+def total_xp_to_reach_level(target_level: int) -> int:
+    """Tổng XP tối thiểu cần tích lũy để đạt tới đầu cấp độ target_level (Lv.1 = 0 XP)."""
+    lvl = max(1, int(target_level))
+    if lvl <= 1:
+        return 0
+    m = lvl - 1
+    return 100 * m + 10 * m * (m - 1) + (5 * (m - 1) * m * (2 * m - 1)) // 6
+
+
 def get_level_info(total_xp: int):
     total_xp = max(0, int(total_xp))
 
     if total_xp > 10000:
         est = max(1, int((total_xp * 3 / 5) ** (1 / 3)) - 3)
-        m = est - 1
-        cum = 100 * m + 10 * m * (m - 1) + (5 * (m - 1) * m * (2 * m - 1)) // 6
+        cum = total_xp_to_reach_level(est)
         if cum <= total_xp:
             level = est
             rem = total_xp - cum
@@ -304,7 +363,7 @@ def count_xp_activity(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# LỆNH ẨN /buffxp (CHỈ CHAT CREATOR SỬ DỤNG, CỘNG x * 100 XP, BÁO KẾT QUẢ QUA PM)
+# LỆNH ẨN /buffxp & /bufflv (CHỈ CHAT CREATOR SỬ DỤNG, BÁO KẾT QUẢ QUA PM)
 # ==============================================================================
 def _send_pm_notice(context: CallbackContext, user_id: int, text: str) -> bool:
     try:
@@ -317,90 +376,108 @@ def _send_pm_notice(context: CallbackContext, user_id: int, text: str) -> bool:
     except (Unauthorized, BadRequest):
         return False
     except Exception as exc:
-        LOGGER.warning(f"Không thể gửi thông báo buffxp qua PM cho {user_id}: {exc}")
+        LOGGER.warning(f"Không thể gửi thông báo qua PM cho {user_id}: {exc}")
         return False
 
 
-def buffxp_command(update: Update, context: CallbackContext):
+def _resolve_creator_buff_args(
+    update: Update,
+    context: CallbackContext,
+    cmd_name: str,
+    private_usage_html: str,
+    group_usage_html: str,
+) -> Optional[Tuple[object, int, int, int, str]]:
+    """
+    Trả về (target_chat, target_chat_id, notify_user_id, target_user_id, raw_value_str)
+    nếu người gọi là Creator hợp lệ; ngược lại tự báo lỗi và trả về None.
+    """
     chat = update.effective_chat
     user = update.effective_user
     message = update.effective_message
     args = context.args or []
 
     if not chat or not user or not message:
-        return
-
-    target_chat = None
-    target_chat_id = None
-    notify_user_id = None
-    target_id = None
-    power_str = ""
+        return None
 
     if chat.type == "private":
         if len(args) < 3:
-            message.reply_text(
-                "Cú pháp trong chat riêng:\n"
-                "<code>/buffxp &lt;chat_id&gt; &lt;user_id&gt; &lt;x&gt;</code>\n"
-                "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/buffxp @username/id x</code> (hoặc reply tin nhắn).\n"
-                "<i>(Số XP cộng thêm = x × 100)</i>",
-                parse_mode=ParseMode.HTML,
-            )
-            return
+            message.reply_text(private_usage_html, parse_mode=ParseMode.HTML)
+            return None
 
         try:
             target_chat_id = int(args[0])
             target_id = int(args[1])
-            power_str = args[2]
+            value_str = args[2]
         except ValueError:
             message.reply_text(
-                "❌ <code>chat_id</code>, <code>user_id</code> và <code>x</code> phải là số nguyên.",
+                "❌ <code>id_chat</code>, <code>id_tele</code> và giá trị nhập vào phải là số nguyên.",
                 parse_mode=ParseMode.HTML,
             )
-            return
+            return None
 
         try:
             target_chat = context.bot.get_chat(target_chat_id)
         except Exception:
             message.reply_text("❌ Không tìm thấy nhóm này hoặc bot chưa có mặt trong nhóm.")
-            return
+            return None
 
-        if target_chat.type not in ("group", "supergroup") or not _is_chat_creator(target_chat, user.id):
+        if target_chat.type not in ("group", "supergroup") or not _is_chat_creator(
+            target_chat, user.id
+        ):
             message.reply_text("⛔ Lệnh này chỉ dành cho Chủ sở hữu (Creator) của nhóm đó.")
-            return
+            return None
 
-        notify_user_id = user.id
+        return target_chat, target_chat_id, user.id, target_id, value_str
 
-    elif chat.type in ("group", "supergroup"):
+    if chat.type in ("group", "supergroup"):
         if user.id == 1087968824:
             creator_id = _get_chat_creator_id(chat)
             if not creator_id:
-                return
+                return None
             notify_user_id = creator_id
         else:
             if not _is_chat_creator(chat, user.id):
-                return
+                return None
             notify_user_id = user.id
 
-        target_chat = chat
-        target_chat_id = chat.id
-        target_id, power_str = extract_user_and_text(message, args)
+        target_id, value_str = extract_user_and_text(message, args)
 
         try:
             message.delete()
         except Exception:
             pass
 
-        if not target_id or not power_str:
-            _send_pm_notice(
-                context,
-                notify_user_id,
-                "⚠️ Sai cú pháp <code>/buffxp</code>!\n"
-                "• Trong nhóm: <code>/buffxp @username_hoặc_id x</code> (hoặc reply tin nhắn + <code>/buffxp x</code>)\n"
-                "• Số XP cộng thêm = <code>x × 100</code>.",
-            )
-            return
-    else:
+        if not target_id or not value_str:
+            _send_pm_notice(context, notify_user_id, group_usage_html)
+            return None
+
+        return chat, chat.id, notify_user_id, target_id, value_str
+
+    return None
+
+
+def buffxp_command(update: Update, context: CallbackContext):
+    resolved = _resolve_creator_buff_args(
+        update=update,
+        context=context,
+        cmd_name="buffxp",
+        private_usage_html=(
+            "Cú pháp trong chat riêng:\n"
+            "<code>/buffxp &lt;id_chat&gt; &lt;id_tele&gt; &lt;x&gt;</code>\n"
+            "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/buffxp @username/id x</code> (hoặc reply tin nhắn).\n"
+            "<i>(Số XP cộng thêm = x × 100)</i>"
+        ),
+        group_usage_html=(
+            "⚠️ Sai cú pháp <code>/buffxp</code>!\n"
+            "• Trong nhóm: <code>/buffxp @username_hoặc_id x</code> (hoặc reply tin nhắn + <code>/buffxp x</code>)\n"
+            "• Số XP cộng thêm = <code>x × 100</code>."
+        ),
+    )
+    if not resolved:
         return
+
+    chat = update.effective_chat
+    target_chat, target_chat_id, notify_user_id, target_id, power_str = resolved
 
     try:
         x_val = int(power_str.strip().split()[0])
@@ -508,8 +585,151 @@ def buffxp_command(update: Update, context: CallbackContext):
             )
 
 
+def bufflv_command(update: Update, context: CallbackContext):
+    """Lệnh ẩn /bufflv: Buff thành viên lên thẳng cấp độ mong muốn."""
+    resolved = _resolve_creator_buff_args(
+        update=update,
+        context=context,
+        cmd_name="bufflv",
+        private_usage_html=(
+            "Cú pháp trong chat riêng:\n"
+            "<code>/bufflv &lt;id_chat&gt; &lt;id_tele&gt; &lt;lv_muốn_buff_đến&gt;</code>\n"
+            "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/bufflv @username/id &lt;lv&gt;</code> (hoặc reply tin nhắn)."
+        ),
+        group_usage_html=(
+            "⚠️ Sai cú pháp <code>/bufflv</code>!\n"
+            "• Trong nhóm: <code>/bufflv @username_hoặc_id &lt;lv&gt;</code> (hoặc reply tin nhắn + <code>/bufflv &lt;lv&gt;</code>)."
+        ),
+    )
+    if not resolved:
+        return
+
+    chat = update.effective_chat
+    target_chat, target_chat_id, notify_user_id, target_id, lv_str = resolved
+
+    try:
+        target_lv = int(lv_str.strip().split()[0])
+        if target_lv < 1 or target_lv > 100000:
+            raise ValueError
+    except ValueError:
+        _send_pm_notice(
+            context,
+            notify_user_id,
+            "❌ Cấp độ muốn buff đến phải là số nguyên từ <code>1</code> đến <code>100,000</code>.",
+        )
+        return
+
+    required_total_xp = total_xp_to_reach_level(target_lv)
+    key = (str(target_chat_id), target_id)
+
+    with BUFFER_LOCK:
+        pending = XP_WRITE_BUFFER.pop(key, [0, 0])
+
+    with RANK_DB_LOCK:
+        for attempt in range(2):
+            try:
+                rank_row = (
+                    SESSION.query(GroupUserRank)
+                    .filter(
+                        GroupUserRank.chat_id == str(target_chat_id),
+                        GroupUserRank.user_id == target_id,
+                    )
+                    .first()
+                )
+                old_xp = (int(rank_row.xp or 0) if rank_row else 0) + pending[0]
+                old_lv, _, _, _ = get_level_info(old_xp)
+
+                if old_xp >= required_total_xp:
+                    if rank_row:
+                        rank_row.xp = Decimal(old_xp)
+                        rank_row.messages = int(rank_row.messages or 0) + pending[1]
+                    SESSION.commit()
+                    _send_pm_notice(
+                        context,
+                        notify_user_id,
+                        f"ℹ️ Thành viên <code>{target_id}</code> hiện đã ở <b>Level {old_lv}</b> "
+                        f"(<code>{format_big_number(old_xp)} XP</code>), cao hơn hoặc bằng mức Level <b>{target_lv}</b>.",
+                    )
+                    return
+
+                added_xp = required_total_xp - old_xp
+                if not rank_row:
+                    rank_row = GroupUserRank(
+                        str(target_chat_id),
+                        target_id,
+                        xp=Decimal(required_total_xp),
+                        messages=pending[1],
+                    )
+                    SESSION.add(rank_row)
+                else:
+                    rank_row.xp = Decimal(required_total_xp)
+                    rank_row.messages = int(rank_row.messages or 0) + pending[1]
+                SESSION.commit()
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+                if attempt == 1:
+                    with BUFFER_LOCK:
+                        XP_WRITE_BUFFER[key] = pending
+                    _send_pm_notice(
+                        context,
+                        notify_user_id,
+                        "❌ Lỗi kết nối database khi buff cấp độ, vui lòng thử lại!",
+                    )
+                    return
+            except Exception as exc:
+                LOGGER.warning(f"Lỗi khi bufflv: {exc}")
+                SESSION.rollback()
+                SESSION.remove()
+                with BUFFER_LOCK:
+                    XP_WRITE_BUFFER[key] = pending
+                _send_pm_notice(
+                    context,
+                    notify_user_id,
+                    "❌ Không thể cập nhật cấp độ vào database.",
+                )
+                return
+            finally:
+                SESSION.remove()
+
+    try:
+        target_member = target_chat.get_member(target_id)
+        target_name = target_member.user.full_name or target_member.user.first_name
+    except Exception:
+        target_name = str(target_id)
+
+    new_level, _, _, _ = get_level_info(required_total_xp)
+    new_realm = get_cultivation_realm(new_level)
+    target_mention = mention_html(target_id, html.escape(target_name))
+    chat_title = html.escape(target_chat.title or str(target_chat_id))
+
+    report_text = (
+        f"🚀 <b>BUFF CẤP ĐỘ THÀNH CÔNG</b>\n"
+        f"• Nhóm: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
+        f"• Thành viên: {target_mention} (<code>{target_id}</code>)\n"
+        f"• Cấp độ: Level {old_lv} ➔ <b>Level {new_level} ({new_realm})</b>\n"
+        f"• XP đã bù thêm: <code>+{format_big_number(added_xp)}</code> XP\n"
+        f"• Tổng XP hiện tại: <code>{format_big_number(required_total_xp)}</code> XP"
+    )
+
+    sent_pm = _send_pm_notice(context, notify_user_id, report_text)
+    if not sent_pm and chat.type in ("group", "supergroup"):
+        warn = context.bot.send_message(
+            chat_id=chat.id,
+            text="⚠️ Đã buff cấp độ xong nhưng tôi chưa thể nhắn tin riêng cho bạn. Hãy mở chat riêng với bot và bấm /start!",
+            skip_cleanup=True,
+        )
+        if warn and context.job_queue:
+            context.job_queue.run_once(
+                _delete_msg_job,
+                when=10,
+                context=(chat.id, warn.message_id),
+            )
+
+
 # ==============================================================================
-# VẼ THẺ CẤP ĐỘ TU TIÊN (CACHE RAM + XUẤT ẢNH JPG NHẸ) & LỆNH /rank, /top
+# CƠ CHẾ RENDER & CHỈNH SỬA THẺ CẤP ĐỘ (SỬA LỆCH + XOAY VÒNG 3 API ẢNH)
 # ==============================================================================
 FONT_CACHE_DIR = os.path.join("FallenRobot", "resources", "fonts")
 FONT_URLS = {
@@ -524,7 +744,6 @@ _RANK_BG_CHECKED = False
 
 
 def _get_cached_rank_bg(width: int, height: int) -> Optional[Image.Image]:
-    """Đọc và resize ảnh nền rank_bg (.JPG/.jpg/.PNG/.png) 1 lần duy nhất vào RAM."""
     global _CACHED_RANK_BG_IMAGE, _RANK_BG_CHECKED
     with _RANK_BG_CACHE_LOCK:
         if _RANK_BG_CHECKED:
@@ -713,20 +932,20 @@ def _draw_glow_text(
     font,
     fill_color: tuple,
     glow_color: tuple,
-    blur_radius: int = 7,
+    blur_radius: int = 6,
 ):
     text = _normalize_vn_text(text)
     glow_layer = Image.new("RGBA", base_img.size, (0, 0, 0, 0))
     g_draw = ImageDraw.Draw(glow_layer)
-    x, y = pos
+    x, y = int(pos[0]), int(pos[1])
     for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-        g_draw.text((x + dx, y + dy), text, font=font, fill=(15, 23, 52, 180))
-    g_draw.text(pos, text, font=font, fill=glow_color)
+        g_draw.text((x + dx, y + dy), text, font=font, fill=(15, 23, 52, 185))
+    g_draw.text((x, y), text, font=font, fill=glow_color)
     glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=blur_radius))
     base_img.alpha_composite(glow_layer)
 
     draw = ImageDraw.Draw(base_img)
-    draw.text(pos, text, font=font, fill=fill_color)
+    draw.text((x, y), text, font=font, fill=fill_color)
 
 
 def _draw_infinity_symbol(
@@ -759,6 +978,109 @@ def _draw_infinity_symbol(
     draw.line(pts, fill=stroke_color, width=stroke_width, joint="curve")
 
 
+def _try_api_refine_rank_card(
+    bot, raw_jpg_bytes: bytes, prompt_desc: str
+) -> Optional[bytes]:
+    """
+    Xoay vòng 3 API chỉnh sửa/render ảnh (Pollinations AI, Cloudflare Workers AI, HuggingFace)
+    để tinh chỉnh ánh sáng/hòa trộn thẻ cấp độ và báo lỗi về Owner nếu key hỏng.
+    """
+    global _IMG_API_INDEX
+
+    def _call_pollinations() -> Tuple[Optional[bytes], Optional[str]]:
+        if not POLLINATIONS_API_KEY:
+            return None, "Thiếu POLLINATIONS_API_KEY"
+        try:
+            encoded_prompt = urllib.parse.quote(prompt_desc)
+            url = (
+                f"https://gen.pollinations.ai/image/{encoded_prompt}"
+                f"?model=flux&width=1200&height=410&nologo=true"
+            )
+            resp = _HTTP_SESSION.get(
+                url,
+                headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"},
+                timeout=15,
+            )
+            if resp.status_code != 200 or not resp.content:
+                return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+            if "image" not in resp.headers.get("Content-Type", ""):
+                return None, f"Phản hồi không phải ảnh: {resp.text[:140]}"
+            return resp.content, None
+        except Exception as exc:
+            return None, str(exc)
+
+    def _call_cloudflare_img() -> Tuple[Optional[bytes], Optional[str]]:
+        if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
+            return None, "Thiếu CLOUDFLARE_API_KEY hoặc CLOUDFLARE_ACCOUNT_ID"
+        try:
+            url = (
+                f"https://api.cloudflare.com/client/v4/accounts/"
+                f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img"
+            )
+            b64_img = base64.b64encode(raw_jpg_bytes).decode("ascii")
+            resp = _HTTP_SESSION.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {CLOUDFLARE_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "prompt": prompt_desc,
+                    "image_b64": b64_img,
+                    "strength": 0.15,
+                    "num_steps": 12,
+                },
+                timeout=18,
+            )
+            if resp.status_code != 200 or not resp.content:
+                return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+            return resp.content, None
+        except Exception as exc:
+            return None, str(exc)
+
+    def _call_huggingface_img() -> Tuple[Optional[bytes], Optional[str]]:
+        if not HUGGINGFACE_API_KEY:
+            return None, "Thiếu HUGGINGFACE_API_KEY"
+        try:
+            url = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-refiner-1.0"
+            resp = _HTTP_SESSION.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {HUGGINGFACE_API_KEY}",
+                    "Content-Type": "image/jpeg",
+                },
+                data=raw_jpg_bytes,
+                timeout=18,
+            )
+            if resp.status_code != 200 or not resp.content:
+                return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+            if "image" not in resp.headers.get("Content-Type", ""):
+                return None, f"Phản hồi không phải ảnh: {resp.text[:140]}"
+            return resp.content, None
+        except Exception as exc:
+            return None, str(exc)
+
+    providers = [
+        ("Pollinations AI", _call_pollinations),
+        ("Cloudflare Image AI", _call_cloudflare_img),
+        ("HuggingFace Image API", _call_huggingface_img),
+    ]
+
+    with _IMG_API_LOCK:
+        start_idx = _IMG_API_INDEX % len(providers)
+        _IMG_API_INDEX += 1
+
+    ordered = providers[start_idx:] + providers[:start_idx]
+    for label, fn in ordered:
+        img_bytes, err = fn()
+        if img_bytes:
+            return img_bytes
+        if err and not err.startswith("Thiếu "):
+            _report_ranking_api_error_to_owner(bot, label, err)
+
+    return None
+
+
 def generate_anime_rank_card(
     name: str,
     level: int,
@@ -767,7 +1089,13 @@ def generate_anime_rank_card(
     req_xp: int,
     avatar_bytes: Optional[bytes] = None,
     is_creator: bool = False,
+    bot=None,
+    use_external_api: bool = False,
 ) -> BytesIO:
+    """
+    Vẽ thẻ cấp độ với tọa độ đã hiệu chỉnh chuẩn khớp khung (1200x410),
+    hỗ trợ tùy chọn hậu xử lý qua xoay vòng 3 API ảnh (Pollinations / Cloudflare / HuggingFace).
+    """
     W, H = 1200, 410
     cached_bg = _get_cached_rank_bg(W, H)
     has_custom_bg = cached_bg is not None
@@ -786,12 +1114,17 @@ def generate_anime_rank_card(
 
     draw = ImageDraw.Draw(card)
 
+    # 1. Căn chỉnh khung Avatar tròn bên trái chuẩn tâm
     av_size = _AVATAR_SIZE
     av_x, av_y = 66, 94
 
     if not has_custom_bg:
         cx, cy = av_x + av_size // 2, av_y + av_size // 2
-        draw.ellipse([cx - 112, cy - 112, cx + 112, cy + 112], outline=(240, 249, 255, 255), width=5)
+        draw.ellipse(
+            [cx - 110, cy - 110, cx + 110, cy + 110],
+            outline=(240, 249, 255, 255),
+            width=5,
+        )
 
     clean_name = _normalize_vn_text(name) or "Thành viên"
 
@@ -800,7 +1133,9 @@ def generate_anime_rank_card(
         try:
             with Image.open(BytesIO(avatar_bytes)) as av_raw:
                 if av_raw.size != (av_size, av_size):
-                    avatar_img = av_raw.convert("RGBA").resize((av_size, av_size), Image.LANCZOS)
+                    avatar_img = av_raw.convert("RGBA").resize(
+                        (av_size, av_size), Image.LANCZOS
+                    )
                 else:
                     avatar_img = av_raw.convert("RGBA")
         except Exception:
@@ -813,30 +1148,36 @@ def generate_anime_rank_card(
         f_init = _load_font(88, bold=True)
         bbox = av_draw.textbbox((0, 0), initial, font=f_init)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        av_draw.text(((av_size - tw) // 2, (av_size - th) // 2 - 10), initial, fill=(255, 255, 255, 255), font=f_init)
+        av_draw.text(
+            ((av_size - tw) // 2, (av_size - th) // 2 - 10),
+            initial,
+            fill=(255, 255, 255, 255),
+            font=f_init,
+        )
 
     mask = Image.new("L", (av_size, av_size), 0)
     ImageDraw.Draw(mask).ellipse([0, 0, av_size, av_size], fill=255)
     card.paste(avatar_img, (av_x, av_y), mask)
 
-    dot_r = 16
-    dot_cx, dot_cy = av_x + av_size - 16, av_y + av_size - 18
-    draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(34, 197, 94, 255))
+    dot_r = 15
+    dot_cx, dot_cy = av_x + av_size - 18, av_y + av_size - 18
+    draw.ellipse(
+        [dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r],
+        fill=(34, 197, 94, 255),
+    )
 
-    font_num = _load_font(56, bold=True)
-    font_xp = _load_font(30, bold=True)
+    # 2. Căn chỉnh tên hiển thị (giới hạn chiều rộng 330px để không đè sang cột LVL/RANK)
+    display_name = clean_name if len(clean_name) <= 18 else clean_name[:17] + "…"
+    name_x = 308
+    max_name_width = 330
 
-    display_name = clean_name if len(clean_name) <= 20 else clean_name[:19] + "…"
-    name_x = 315
-    max_name_width = 360
-
-    chosen_size = 54
+    chosen_size = 50
     font_name = _load_font(chosen_size, bold=True, italic=True)
-    while chosen_size > 32 and _measure_text_width(draw, display_name, font_name) > max_name_width:
+    while chosen_size > 28 and _measure_text_width(draw, display_name, font_name) > max_name_width:
         chosen_size -= 2
         font_name = _load_font(chosen_size, bold=True, italic=True)
 
-    name_y = 178 + (54 - chosen_size) // 2
+    name_y = 184 + (50 - chosen_size) // 2
     _draw_glow_text(
         card,
         (name_x, name_y),
@@ -848,30 +1189,38 @@ def generate_anime_rank_card(
     name_w = _measure_text_width(draw, display_name, font_name)
     _draw_detailed_sakura(
         card,
-        int(name_x + name_w + 26),
-        name_y + int(chosen_size * 0.56),
-        22,
+        int(name_x + name_w + 24),
+        name_y + int(chosen_size * 0.54),
+        20,
         (191, 219, 254, 245),
         (240, 249, 255, 255),
         (96, 165, 250, 255),
         -90,
     )
 
+    # 3. Căn chỉnh chuẩn tọa độ LVL, RANK và XP (tự co cỡ chữ nếu số quá dài)
+    lvl_str = str(level)
+    rank_str = str(rank_pos)
+    num_size = 52 if max(len(lvl_str), len(rank_str)) <= 3 else 42
+    font_num = _load_font(num_size, bold=True)
+    font_xp = _load_font(28, bold=True)
+
     if has_custom_bg:
+        top_num_y = 124 + (52 - num_size) // 2
         if is_creator:
             _draw_infinity_symbol(
                 card,
                 cx=824,
-                cy=152,
-                width=54,
-                height=26,
+                cy=150,
+                width=50,
+                height=24,
                 stroke_color=(191, 219, 254, 255),
                 glow_color=(59, 130, 246, 235),
-                stroke_width=6,
+                stroke_width=5,
             )
             _draw_glow_text(
                 card,
-                (974, 120),
+                (976, top_num_y),
                 "1",
                 font_num,
                 fill_color=(233, 213, 255, 255),
@@ -879,17 +1228,17 @@ def generate_anime_rank_card(
             )
             _draw_infinity_symbol(
                 card,
-                cx=868,
-                cy=223,
-                width=36,
-                height=18,
+                cx=866,
+                cy=222,
+                width=34,
+                height=16,
                 stroke_color=(248, 250, 252, 255),
                 glow_color=(147, 197, 253, 200),
                 stroke_width=4,
             )
             _draw_glow_text(
                 card,
-                (896, 205),
+                (894, 205),
                 "/",
                 font_xp,
                 fill_color=(248, 250, 252, 255),
@@ -897,27 +1246,30 @@ def generate_anime_rank_card(
             )
             _draw_infinity_symbol(
                 card,
-                cx=936,
-                cy=223,
-                width=36,
-                height=18,
+                cx=932,
+                cy=222,
+                width=34,
+                height=16,
                 stroke_color=(248, 250, 252, 255),
                 glow_color=(147, 197, 253, 200),
                 stroke_width=4,
             )
         else:
+            # Căn giữa LVL quanh tâm x=824 và RANK quanh tâm x=995 để không lệch khung
+            w_lvl = _measure_text_width(draw, lvl_str, font_num)
+            w_rnk = _measure_text_width(draw, rank_str, font_num)
             _draw_glow_text(
                 card,
-                (792, 120),
-                str(level),
+                (824 - w_lvl / 2, top_num_y),
+                lvl_str,
                 font_num,
                 fill_color=(191, 219, 254, 255),
                 glow_color=(59, 130, 246, 225),
             )
             _draw_glow_text(
                 card,
-                (974, 120),
-                str(rank_pos),
+                (995 - w_rnk / 2, top_num_y),
+                rank_str,
                 font_num,
                 fill_color=(233, 213, 255, 255),
                 glow_color=(168, 85, 247, 225),
@@ -927,15 +1279,15 @@ def generate_anime_rank_card(
             w_xp_num = _measure_text_width(draw, xp_num_text, font_xp)
             _draw_glow_text(
                 card,
-                (976 - w_xp_num, 206),
+                (982 - w_xp_num, 206),
                 xp_num_text,
                 font_xp,
                 fill_color=(248, 250, 252, 255),
                 glow_color=(147, 197, 253, 185),
             )
     else:
-        font_lbl = _load_font(30, bold=True)
-        right_align_x = 1005
+        font_lbl = _load_font(28, bold=True)
+        right_align_x = 1045
         rank_val_str = "1" if is_creator else f"{rank_pos}"
         rank_lbl_str = "RANK "
         lvl_val_str = "   " if is_creator else f"{level}   "
@@ -949,43 +1301,78 @@ def generate_anime_rank_card(
         cur_x = right_align_x - (w_llbl + w_lval + w_rlbl + w_rval)
         top_y = 122
 
-        draw.text((cur_x, top_y + 20), lvl_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
+        draw.text((cur_x, top_y + 18), lvl_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
         cur_x += w_llbl
         if is_creator:
-            _draw_infinity_symbol(card, int(cur_x + 26), top_y + 30, 50, 24, (191, 219, 254, 255), (59, 130, 246, 225), 5)
+            _draw_infinity_symbol(
+                card,
+                int(cur_x + 26),
+                top_y + 28,
+                48,
+                22,
+                (191, 219, 254, 255),
+                (59, 130, 246, 225),
+                5,
+            )
         else:
-            _draw_glow_text(card, (cur_x, top_y), lvl_val_str, font_num, (191, 219, 254, 255), (59, 130, 246, 225))
+            _draw_glow_text(
+                card,
+                (cur_x, top_y),
+                lvl_val_str,
+                font_num,
+                (191, 219, 254, 255),
+                (59, 130, 246, 225),
+            )
         cur_x += w_lval
-        draw.text((cur_x, top_y + 20), rank_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
+        draw.text((cur_x, top_y + 18), rank_lbl_str, fill=(241, 245, 249, 255), font=font_lbl)
         cur_x += w_rlbl
-        _draw_glow_text(card, (cur_x, top_y), rank_val_str, font_num, (233, 213, 255, 255), (168, 85, 247, 225))
+        _draw_glow_text(
+            card,
+            (cur_x, top_y),
+            rank_val_str,
+            font_num,
+            (233, 213, 255, 255),
+            (168, 85, 247, 225),
+        )
 
         if is_creator:
-            _draw_glow_text(card, (right_align_x - 160, 206), "∞ / ∞ XP", font_xp, (248, 250, 252, 255), (147, 197, 253, 185))
+            _draw_glow_text(
+                card,
+                (right_align_x - 160, 206),
+                "∞ / ∞ XP",
+                font_xp,
+                (248, 250, 252, 255),
+                (147, 197, 253, 185),
+            )
         else:
             xp_text = f"{format_big_number(cur_xp)} / {format_big_number(req_xp)} XP"
             w_xp = _measure_text_width(draw, xp_text, font_xp)
-            _draw_glow_text(card, (right_align_x - w_xp, 206), xp_text, font_xp, (248, 250, 252, 255), (147, 197, 253, 185))
+            _draw_glow_text(
+                card,
+                (right_align_x - w_xp, 206),
+                xp_text,
+                font_xp,
+                (248, 250, 252, 255),
+                (147, 197, 253, 185),
+            )
 
-    bar_x1, bar_y1 = 301, 267
-    bar_x2, bar_y2 = 1094, 313
+    # 4. Thanh tiến trình XP căn lề khớp rãnh khung
+    bar_x1, bar_y1 = 304, 269
+    bar_x2, bar_y2 = 1090, 311
 
     if not has_custom_bg:
         draw.rounded_rectangle(
             [bar_x1, bar_y1, bar_x2, bar_y2],
-            radius=24,
+            radius=21,
             fill=(22, 30, 66, 185),
             outline=(219, 234, 254, 250),
             width=3,
         )
 
-    if is_creator:
-        progress = 1.0
-    else:
-        progress = min(1.0, max(0.05, cur_xp / max(1, req_xp)))
+    progress = 1.0 if is_creator else min(1.0, max(0.05, cur_xp / max(1, req_xp)))
 
     inner_x1, inner_y1 = bar_x1 + 5, bar_y1 + 5
-    max_bar_right = bar_x2 - 42
+    max_bar_right = bar_x2 - 40
     inner_x2 = inner_x1 + int((max_bar_right - inner_x1) * progress)
     inner_y2 = bar_y2 - 5
 
@@ -1002,17 +1389,36 @@ def generate_anime_rank_card(
             g_draw.line([(gx, 0), (gx, grad_h)], fill=(r, g, b, 245))
 
         g_mask = Image.new("L", (grad_w, grad_h), 0)
-        ImageDraw.Draw(g_mask).rounded_rectangle([0, 0, grad_w, grad_h], radius=18, fill=255)
+        ImageDraw.Draw(g_mask).rounded_rectangle(
+            [0, 0, grad_w, grad_h], radius=16, fill=255
+        )
         card.paste(grad_img, (inner_x1, inner_y1), g_mask)
 
-    # Xuất ảnh định dạng JPG tối ưu dung lượng (~60-85KB) thay vì PNG nặng
     bio = BytesIO()
     bio.name = "rank_card.jpg"
     card.convert("RGB").save(bio, format="JPEG", quality=88, optimize=True)
+    raw_bytes = bio.getvalue()
+
+    # Tùy chọn hậu xử lý qua xoay vòng 3 API chỉnh sửa ảnh (Pollinations / Cloudflare / HuggingFace)
+    if use_external_api:
+        prompt_desc = (
+            f"Clean anime gaming rank banner card for {clean_name}, level {level}, "
+            f"soft glowing blue and purple highlights, crisp typography, 1200x410"
+        )
+        refined = _try_api_refine_rank_card(bot, raw_bytes, prompt_desc)
+        if refined:
+            out = BytesIO(refined)
+            out.name = "rank_card.jpg"
+            out.seek(0)
+            return out
+
     bio.seek(0)
     return bio
 
 
+# ==============================================================================
+# LỆNH /rank (GIỮ NGUYÊN TEXT, TẠM KHÓA GỬI THẺ ẢNH) & LỆNH /top
+# ==============================================================================
 def rank_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
@@ -1034,7 +1440,7 @@ def rank_command(update: Update, context: CallbackContext):
             if elapsed < RANK_COOLDOWN_SECONDS:
                 wait_sec = int(RANK_COOLDOWN_SECONDS - elapsed) + 1
                 warn_msg = message.reply_text(
-                    f"⏳ Vui lòng đợi <b>{wait_sec} giây</b> nữa mới có thể xem lại thẻ tu vi!",
+                    f"⏳ Vui lòng đợi <b>{wait_sec} giây</b> nữa mới có thể xem lại tu vi!",
                     parse_mode=ParseMode.HTML,
                     skip_cleanup=True,
                 )
@@ -1103,6 +1509,7 @@ def rank_command(update: Update, context: CallbackContext):
         level = 999
         cur_xp = 1
         req_xp = 1
+        rem_msgs = 0
         realm_title = "Tiên Đế"
         perm_text = "👑 Chủ sở hữu Group (Creator)"
     else:
@@ -1116,28 +1523,16 @@ def rank_command(update: Update, context: CallbackContext):
         else:
             perm_text = "👤 Thành viên thường"
 
-    avatar_bytes = _get_cached_user_avatar(context.bot, target_id)
     display_name = user.full_name or user.first_name or str(target_id)
-
-    with _RANK_RENDER_SEMAPHORE:
-        card_img = generate_anime_rank_card(
-            name=display_name,
-            level=level,
-            rank_pos=rank_pos,
-            cur_xp=cur_xp,
-            req_xp=req_xp,
-            avatar_bytes=avatar_bytes,
-            is_creator=is_creator,
-        )
-
     user_link = mention_html(target_id, html.escape(display_name))
+
     if is_creator:
         caption = (
             f"🎖 <b>THẺ CẤP ĐỘ TU TIÊN</b>\n"
             f"👤 {user_link} — Level ♾️ — <b>Tiên Đế</b> 👑 (Hạng #1)\n"
             f"✨ XP: <b>♾️ / ♾️ xp</b> ({msg_count:,} tin)\n"
             f"🔓 Quyền: {perm_text}\n\n"
-            f"⏱ <i>Thẻ tự xóa sau 15 giây.</i>"
+            f"⏱ <i>Thông tin tự xóa sau 15 giây.</i>"
         )
     else:
         caption = (
@@ -1146,19 +1541,40 @@ def rank_command(update: Update, context: CallbackContext):
             f"✨ XP: <b>{format_big_number(cur_xp)} / {format_big_number(req_xp)} xp</b> "
             f"({msg_count:,} tin • còn <b>{rem_msgs:,}</b> tin lên Lv.{level + 1})\n"
             f"🔓 Quyền: {perm_text}\n\n"
-            f"⏱ <i>Thẻ tự xóa sau 15 giây.</i>"
+            f"⏱ <i>Thông tin tự xóa sau 15 giây.</i>"
         )
 
-    sent = context.bot.send_photo(
-        chat_id=chat.id,
-        photo=card_img,
-        caption=caption,
-        parse_mode=ParseMode.HTML,
-        reply_to_message_id=message.message_id,
-        skip_cleanup=True,
-    )
+    # Tạm khóa gửi thẻ ảnh (giữ nguyên toàn bộ code vẽ & xoay vòng API ảnh để mở khóa sau)
+    if ENABLE_RANK_CARD_IMAGE:
+        avatar_bytes = _get_cached_user_avatar(context.bot, target_id)
+        with _RANK_RENDER_SEMAPHORE:
+            card_img = generate_anime_rank_card(
+                name=display_name,
+                level=level,
+                rank_pos=rank_pos,
+                cur_xp=cur_xp,
+                req_xp=req_xp,
+                avatar_bytes=avatar_bytes,
+                is_creator=is_creator,
+                bot=context.bot,
+                use_external_api=True,
+            )
+        sent = context.bot.send_photo(
+            chat_id=chat.id,
+            photo=card_img,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+            reply_to_message_id=message.message_id,
+            skip_cleanup=True,
+        )
+    else:
+        sent = message.reply_text(
+            caption,
+            parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
+        )
 
-    if context.job_queue:
+    if context.job_queue and sent:
         context.job_queue.run_once(
             _delete_msg_job,
             when=15,
@@ -1240,7 +1656,7 @@ def top_rank_command(update: Update, context: CallbackContext):
 __help__ = """
 *Hệ thống Tu Tiên & Bảng xếp hạng tương tác trong nhóm:*
 
- ❍ /rank*:* Xem thẻ cấp độ, cảnh giới tu luyện, điểm XP và thứ hạng hiện tại của bạn (tự xóa sau 15 giây).
+ ❍ /rank*:* Xem cấp độ, cảnh giới tu luyện, điểm XP và thứ hạng hiện tại của bạn (tự xóa sau 15 giây).
  ❍ /top*:* Xem Top 10 thành viên có cảnh giới tu luyện cao nhất trong nhóm (tự xóa sau 25 giây).
 
 *Cơ chế tu luyện:*
@@ -1260,6 +1676,9 @@ TOP_RANK_HANDLER = CommandHandler(
 BUFFXP_HANDLER = CommandHandler(
     "buffxp", buffxp_command, run_async=True
 )
+BUFFLV_HANDLER = CommandHandler(
+    "bufflv", bufflv_command, run_async=True
+)
 XP_TRACKER_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update,
     count_xp_activity,
@@ -1269,6 +1688,7 @@ XP_TRACKER_HANDLER = MessageHandler(
 dispatcher.add_handler(RANK_HANDLER)
 dispatcher.add_handler(TOP_RANK_HANDLER)
 dispatcher.add_handler(BUFFXP_HANDLER)
+dispatcher.add_handler(BUFFLV_HANDLER)
 dispatcher.add_handler(XP_TRACKER_HANDLER, 12)
 
 if updater and updater.job_queue:
