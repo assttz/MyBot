@@ -1,5 +1,4 @@
 import html
-import random
 import re
 import time
 from contextlib import suppress
@@ -46,7 +45,7 @@ from FallenRobot.modules.helper_funcs.string_handling import (
     markdown_parser,
 )
 from FallenRobot.modules.log_channel import loggable
-from FallenRobot.modules.sql.global_bans_sql import is_user_gbanned
+from FallenRobot.modules.sql.blacklistusers_sql import is_user_blacklisted
 
 CUSTOM_DEFAULT_WELCOME = "Chào mừng bạn đến với nơi tiệm cận trái tim của cô ấy!"
 
@@ -75,75 +74,107 @@ ENUM_FUNC_MAP = {
 VERIFIED_USER_WAITLIST = {}
 
 
-# do not async
-def send(update, message, keyboard, backup_message):
-    chat = update.effective_chat
-    cleanserv = sql.clean_service(chat.id)
-    reply = update.message.message_id
-    # Clean service welcome
-    if cleanserv:
-        try:
-            dispatcher.bot.delete_message(chat.id, update.message.message_id)
-        except BadRequest:
-            pass
-        reply = False
+def _safe_send_text(
+    bot,
+    chat_id: int,
+    text: str,
+    parse_mode=None,
+    reply_markup=None,
+    reply_to_message_id=None,
+):
+    """Gửi tin nhắn an toàn, tự động bỏ qua reply_to nếu tin gốc đã bị xóa."""
+    kwargs = {"chat_id": chat_id, "text": text}
+    if parse_mode:
+        kwargs["parse_mode"] = parse_mode
+    if reply_markup:
+        kwargs["reply_markup"] = reply_markup
+    if reply_to_message_id:
+        kwargs["reply_to_message_id"] = reply_to_message_id
+
     try:
-        msg = update.effective_message.reply_text(
-            message,
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=keyboard,
-            reply_to_message_id=reply,
-        )
+        return bot.send_message(**kwargs)
     except BadRequest as excp:
-        if excp.message == "Reply message not found":
-            msg = update.effective_message.reply_text(
-                message,
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=keyboard,
-                quote=False,
-            )
-        elif excp.message == "Button_url_invalid":
-            msg = update.effective_message.reply_text(
+        if "reply message not found" in excp.message.lower() and "reply_to_message_id" in kwargs:
+            kwargs.pop("reply_to_message_id", None)
+            try:
+                return bot.send_message(**kwargs)
+            except BadRequest:
+                return None
+        return None
+
+
+# do not async
+def send(update, message, keyboard, backup_message, reply_to_id=None):
+    chat = update.effective_chat
+    bot = dispatcher.bot
+    msg = None
+
+    send_kwargs = {
+        "chat_id": chat.id,
+        "text": message,
+        "parse_mode": ParseMode.MARKDOWN,
+        "reply_markup": keyboard,
+    }
+    if reply_to_id:
+        send_kwargs["reply_to_message_id"] = reply_to_id
+
+    try:
+        msg = bot.send_message(**send_kwargs)
+    except BadRequest as excp:
+        err_msg = excp.message or ""
+        if "Reply message not found" in err_msg:
+            send_kwargs.pop("reply_to_message_id", None)
+            with suppress(BadRequest):
+                msg = bot.send_message(**send_kwargs)
+        elif err_msg == "Button_url_invalid":
+            msg = _safe_send_text(
+                bot,
+                chat.id,
                 markdown_parser(
                     backup_message
                     + "\nLưu ý: Tin nhắn chào mừng hiện tại chứa một đường dẫn (URL) không hợp lệ trong nút bấm. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
-                reply_to_message_id=reply,
+                reply_to_message_id=reply_to_id,
             )
-        elif excp.message == "Unsupported url protocol":
-            msg = update.effective_message.reply_text(
+        elif err_msg == "Unsupported url protocol":
+            msg = _safe_send_text(
+                bot,
+                chat.id,
                 markdown_parser(
                     backup_message
                     + "\nLưu ý: Nút bấm trong tin nhắn chào mừng sử dụng giao thức URL không được Telegram hỗ trợ. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
-                reply_to_message_id=reply,
+                reply_to_message_id=reply_to_id,
             )
-        elif excp.message == "Wrong url host":
-            msg = update.effective_message.reply_text(
+        elif err_msg == "Wrong url host":
+            msg = _safe_send_text(
+                bot,
+                chat.id,
                 markdown_parser(
                     backup_message
                     + "\nLưu ý: Tin nhắn chào mừng chứa địa chỉ URL bị lỗi. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
-                reply_to_message_id=reply,
+                reply_to_message_id=reply_to_id,
             )
             LOGGER.warning(message)
             LOGGER.warning(keyboard)
-            LOGGER.exception("Could not parse! got invalid url host errors")
-        elif excp.message == "Have no rights to send a message":
-            return
+        elif err_msg == "Have no rights to send a message":
+            return None
         else:
-            msg = update.effective_message.reply_text(
+            msg = _safe_send_text(
+                bot,
+                chat.id,
                 markdown_parser(
                     backup_message
                     + "\nLưu ý: Đã xảy ra lỗi khi gửi tin nhắn chào mừng tùy chỉnh. Vui lòng cập nhật lại."
                 ),
                 parse_mode=ParseMode.MARKDOWN,
-                reply_to_message_id=reply,
+                reply_to_message_id=reply_to_id,
             )
-            LOGGER.exception()
+            LOGGER.warning(f"Lỗi gửi tin nhắn welcome/goodbye: {err_msg}")
     return msg
 
 
@@ -154,101 +185,123 @@ def new_member(update: Update, context: CallbackContext):
     user = update.effective_user
     msg = update.effective_message
 
+    if not chat or not user or not msg:
+        return ""
+
     should_welc, cust_welcome, cust_content, welc_type = sql.get_welc_pref(chat.id)
     welc_mutes = sql.welcome_mutes(chat.id)
     human_checks = sql.get_human_checks(user.id, chat.id)
 
-    new_members = update.effective_message.new_chat_members
+    new_members = msg.new_chat_members or []
+    if not new_members:
+        return ""
+
+    reply_id = msg.message_id
+    cleanserv = sql.clean_service(chat.id)
+    if cleanserv:
+        try:
+            bot.delete_message(chat.id, msg.message_id)
+        except BadRequest:
+            pass
+        reply_id = None
 
     for new_mem in new_members:
+        if is_user_blacklisted(new_mem.id):
+            continue
+
         welcome_log = None
         sent = None
         should_mute = True
         welcome_bool = True
         media_wel = False
+        chat_title_esc = html.escape(chat.title or "Nhóm chat")
 
         if should_welc:
-            reply = update.message.message_id
-            cleanserv = sql.clean_service(chat.id)
-            if cleanserv:
-                try:
-                    dispatcher.bot.delete_message(chat.id, update.message.message_id)
-                except BadRequest:
-                    pass
-                reply = False
-
             # Chào mừng Chủ sở hữu bot
-            if new_mem.id == OWNER_ID:
-                update.effective_message.reply_text(
-                    "Chủ sở hữu bot vừa tham gia nhóm!", reply_to_message_id=reply
+            if OWNER_ID and int(new_mem.id) == int(OWNER_ID):
+                _safe_send_text(
+                    bot,
+                    chat.id,
+                    "Chủ sở hữu bot vừa tham gia nhóm!",
+                    reply_to_message_id=reply_id,
                 )
                 welcome_log = (
-                    f"{html.escape(chat.title)}\n"
+                    f"{chat_title_esc}\n"
                     f"#USER_JOINED\n"
                     f"Chủ sở hữu bot vừa tham gia nhóm"
                 )
                 continue
 
             # Chào mừng Nhà phát triển bot
-            elif new_mem.id in DEV_USERS:
-                update.effective_message.reply_text(
+            elif new_mem.id in (DEV_USERS or []):
+                _safe_send_text(
+                    bot,
+                    chat.id,
                     "Nhà phát triển bot vừa tham gia nhóm!",
-                    reply_to_message_id=reply,
+                    reply_to_message_id=reply_id,
                 )
                 welcome_log = (
-                    f"{html.escape(chat.title)}\n"
+                    f"{chat_title_esc}\n"
                     f"#USER_JOINED\n"
                     f"Nhà phát triển bot vừa tham gia nhóm"
                 )
                 continue
 
             # Chào mừng Sudo (Dragons)
-            elif new_mem.id in DRAGONS:
-                update.effective_message.reply_text(
+            elif new_mem.id in (DRAGONS or []):
+                _safe_send_text(
+                    bot,
+                    chat.id,
                     "Quản trị viên cấp cao của hệ thống vừa tham gia nhóm!",
-                    reply_to_message_id=reply,
+                    reply_to_message_id=reply_id,
                 )
                 welcome_log = (
-                    f"{html.escape(chat.title)}\n"
+                    f"{chat_title_esc}\n"
                     f"#USER_JOINED\n"
                     f"Quản trị viên cấp cao vừa tham gia nhóm"
                 )
                 continue
 
             # Chào mừng Đội ngũ hỗ trợ (Demons)
-            elif new_mem.id in DEMONS:
-                update.effective_message.reply_text(
+            elif new_mem.id in (DEMONS or []):
+                _safe_send_text(
+                    bot,
+                    chat.id,
                     "Thành viên đội ngũ hỗ trợ bot vừa tham gia nhóm!",
-                    reply_to_message_id=reply,
+                    reply_to_message_id=reply_id,
                 )
                 welcome_log = (
-                    f"{html.escape(chat.title)}\n"
+                    f"{chat_title_esc}\n"
                     f"#USER_JOINED\n"
                     f"Hỗ trợ viên bot vừa tham gia nhóm"
                 )
                 continue
 
             # Chào mừng danh sách ưu tiên (Tigers)
-            elif new_mem.id in TIGERS:
-                update.effective_message.reply_text(
+            elif new_mem.id in (TIGERS or []):
+                _safe_send_text(
+                    bot,
+                    chat.id,
                     "Thành viên thuộc danh sách ưu tiên vừa tham gia nhóm!",
-                    reply_to_message_id=reply,
+                    reply_to_message_id=reply_id,
                 )
                 welcome_log = (
-                    f"{html.escape(chat.title)}\n"
+                    f"{chat_title_esc}\n"
                     f"#USER_JOINED\n"
                     f"Thành viên ưu tiên vừa tham gia nhóm"
                 )
                 continue
 
             # Chào mừng danh sách miễn nhiễm (Wolves)
-            elif new_mem.id in WOLVES:
-                update.effective_message.reply_text(
+            elif new_mem.id in (WOLVES or []):
+                _safe_send_text(
+                    bot,
+                    chat.id,
                     "Thành viên được miễn trừ vừa tham gia nhóm!",
-                    reply_to_message_id=reply,
+                    reply_to_message_id=reply_id,
                 )
                 welcome_log = (
-                    f"{html.escape(chat.title)}\n"
+                    f"{chat_title_esc}\n"
                     f"#USER_JOINED\n"
                     f"Thành viên miễn trừ vừa tham gia nhóm"
                 )
@@ -258,23 +311,30 @@ def new_member(update: Update, context: CallbackContext):
             elif new_mem.id == bot.id:
                 if not FallenRobot.ALLOW_CHATS:
                     with suppress(BadRequest):
-                        update.effective_message.reply_text(
-                            f"Tính năng hoạt động trong nhóm hiện đang tắt đối với {bot.first_name}, xin phép rời nhóm."
+                        _safe_send_text(
+                            bot,
+                            chat.id,
+                            f"Tính năng hoạt động trong nhóm hiện đang tắt đối với {bot.first_name}, xin phép rời nhóm.",
                         )
-                    bot.leave_chat(update.effective_chat.id)
-                    return
-                bot.send_message(
-                    EVENT_LOGS,
-                    "#NEW_GROUP\n<b>Tên nhóm:</b> {}\n<b>ID:</b> <code>{}</code>\nThêm bởi: {} | <code>{}</code>".format(
-                        html.escape(chat.title),
-                        chat.id,
-                        html.escape(user.first_name or "Không rõ"),
-                        user.id,
-                    ),
-                    parse_mode=ParseMode.HTML,
-                )
-                update.effective_message.reply_text(
-                    CUSTOM_DEFAULT_WELCOME, reply_to_message_id=reply
+                    bot.leave_chat(chat.id)
+                    return ""
+                if EVENT_LOGS:
+                    with suppress(BadRequest):
+                        bot.send_message(
+                            EVENT_LOGS,
+                            "#NEW_GROUP\n<b>Tên nhóm:</b> {}\n<b>ID:</b> <code>{}</code>\nThêm bởi: {} | <code>{}</code>".format(
+                                chat_title_esc,
+                                chat.id,
+                                html.escape(user.first_name or "Không rõ"),
+                                user.id,
+                            ),
+                            parse_mode=ParseMode.HTML,
+                        )
+                _safe_send_text(
+                    bot,
+                    chat.id,
+                    CUSTOM_DEFAULT_WELCOME,
+                    reply_to_message_id=reply_id,
                 )
                 continue
 
@@ -292,7 +352,10 @@ def new_member(update: Update, context: CallbackContext):
                         fullname = escape_markdown(f"{first_name} {new_mem.last_name}")
                     else:
                         fullname = escape_markdown(first_name)
-                    count = chat.get_member_count()
+                    try:
+                        count = chat.get_member_count()
+                    except BadRequest:
+                        count = 0
                     mention = mention_markdown(new_mem.id, escape_markdown(first_name))
                     if new_mem.username:
                         username = "@" + escape_markdown(new_mem.username)
@@ -309,7 +372,7 @@ def new_member(update: Update, context: CallbackContext):
                         username=username,
                         mention=mention,
                         count=count,
-                        chatname=escape_markdown(chat.title),
+                        chatname=escape_markdown(chat.title or ""),
                         id=new_mem.id,
                     )
                 else:
@@ -324,20 +387,21 @@ def new_member(update: Update, context: CallbackContext):
             res = None
             keyboard = None
             backup_message = None
-            reply = None
 
         # Ngoại lệ welcomemute
-        if (
-            is_user_ban_protected(chat, new_mem.id, chat.get_member(new_mem.id))
-            or human_checks
-        ):
+        try:
+            member_obj = chat.get_member(new_mem.id)
+            if is_user_ban_protected(chat, new_mem.id, member_obj) or human_checks:
+                should_mute = False
+        except BadRequest:
             should_mute = False
+
         if new_mem.is_bot:
             should_mute = False
 
-        if user.id == new_mem.id:
-            if should_mute:
-                if welc_mutes == "soft":
+        if user.id == new_mem.id and should_mute:
+            if welc_mutes == "soft":
+                with suppress(BadRequest):
                     bot.restrict_chat_member(
                         chat.id,
                         new_mem.id,
@@ -353,53 +417,48 @@ def new_member(update: Update, context: CallbackContext):
                         ),
                         until_date=(int(time.time() + 24 * 60 * 60)),
                     )
-                if welc_mutes == "strong":
-                    welcome_bool = False
-                    if not media_wel:
-                        VERIFIED_USER_WAITLIST.update(
-                            {
-                                new_mem.id: {
-                                    "should_welc": should_welc,
-                                    "media_wel": False,
-                                    "status": False,
-                                    "update": update,
-                                    "res": res,
-                                    "keyboard": keyboard,
-                                    "backup_message": backup_message,
-                                }
-                            }
-                        )
-                    else:
-                        VERIFIED_USER_WAITLIST.update(
-                            {
-                                new_mem.id: {
-                                    "should_welc": should_welc,
-                                    "chat_id": chat.id,
-                                    "status": False,
-                                    "media_wel": True,
-                                    "cust_content": cust_content,
-                                    "welc_type": welc_type,
-                                    "res": res,
-                                    "keyboard": keyboard,
-                                }
-                            }
-                        )
-                    new_join_mem = f'<a href="tg://user?id={user.id}">{html.escape(new_mem.first_name)}</a>'
-                    message = msg.reply_text(
-                        f"{new_join_mem}, vui lòng nhấn nút bên dưới để xác minh bạn không phải người máy.\nBạn có 120 giây.",
-                        reply_markup=InlineKeyboardMarkup(
+            elif welc_mutes == "strong":
+                welcome_bool = False
+                if not media_wel:
+                    VERIFIED_USER_WAITLIST[new_mem.id] = {
+                        "should_welc": should_welc,
+                        "media_wel": False,
+                        "status": False,
+                        "update": update,
+                        "res": res,
+                        "keyboard": keyboard,
+                        "backup_message": backup_message,
+                    }
+                else:
+                    VERIFIED_USER_WAITLIST[new_mem.id] = {
+                        "should_welc": should_welc,
+                        "chat_id": chat.id,
+                        "status": False,
+                        "media_wel": True,
+                        "cust_content": cust_content,
+                        "welc_type": welc_type,
+                        "res": res,
+                        "keyboard": keyboard,
+                    }
+                new_join_mem = f'<a href="tg://user?id={user.id}">{html.escape(new_mem.first_name or "Thành viên")}</a>'
+                verify_msg = _safe_send_text(
+                    bot,
+                    chat.id,
+                    f"{new_join_mem}, vui lòng nhấn nút bên dưới để xác minh bạn không phải người máy.\nBạn có 120 giây.",
+                    reply_markup=InlineKeyboardMarkup(
+                        [
                             [
-                                [
-                                    InlineKeyboardButton(
-                                        text="Tôi không phải người máy",
-                                        callback_data=f"user_join_({new_mem.id})",
-                                    )
-                                ]
+                                InlineKeyboardButton(
+                                    text="Tôi không phải người máy",
+                                    callback_data=f"user_join_({new_mem.id})",
+                                )
                             ]
-                        ),
-                        parse_mode=ParseMode.HTML,
-                        reply_to_message_id=reply,
-                    )
+                        ]
+                    ),
+                    parse_mode=ParseMode.HTML,
+                    reply_to_message_id=reply_id,
+                )
+                with suppress(BadRequest):
                     bot.restrict_chat_member(
                         chat.id,
                         new_mem.id,
@@ -414,31 +473,38 @@ def new_member(update: Update, context: CallbackContext):
                             can_add_web_page_previews=False,
                         ),
                     )
+                if job_queue and verify_msg:
                     job_queue.run_once(
-                        partial(check_not_bot, new_mem, chat.id, message.message_id),
+                        partial(check_not_bot, new_mem, chat.id, verify_msg.message_id),
                         120,
-                        name="welcomemute",
+                        name=f"welcomemute_{chat.id}_{new_mem.id}",
                     )
 
         if welcome_bool:
             if media_wel:
-                sent = ENUM_FUNC_MAP[welc_type](
-                    chat.id,
-                    cust_content,
-                    caption=res,
-                    reply_markup=keyboard,
-                    reply_to_message_id=reply,
-                    parse_mode="markdown",
-                )
+                media_kwargs = {
+                    "reply_markup": keyboard,
+                }
+                if reply_id:
+                    media_kwargs["reply_to_message_id"] = reply_id
+                if welc_type != sql.Types.STICKER.value:
+                    media_kwargs["caption"] = res
+                    media_kwargs["parse_mode"] = ParseMode.MARKDOWN
+                try:
+                    sent = ENUM_FUNC_MAP[welc_type](
+                        chat.id,
+                        cust_content,
+                        **media_kwargs,
+                    )
+                except BadRequest:
+                    sent = send(update, res, keyboard, backup_message, reply_to_id=reply_id)
             else:
-                sent = send(update, res, keyboard, backup_message)
+                sent = send(update, res, keyboard, backup_message, reply_to_id=reply_id)
+
             prev_welc = sql.get_clean_pref(chat.id)
             if prev_welc:
-                try:
+                with suppress(BadRequest):
                     bot.delete_message(chat.id, prev_welc)
-                except BadRequest:
-                    pass
-
                 if sent:
                     sql.set_clean_welcome(chat.id, sent.message_id)
 
@@ -446,9 +512,9 @@ def new_member(update: Update, context: CallbackContext):
             return welcome_log
 
         return (
-            f"{html.escape(chat.title)}\n"
+            f"{chat_title_esc}\n"
             f"#USER_JOINED\n"
-            f"<b>Thành viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>Thành viên:</b> {mention_html(user.id, html.escape(user.first_name or str(user.id)))}\n"
             f"<b>ID:</b> <code>{user.id}</code>"
         )
 
@@ -460,64 +526,66 @@ def check_not_bot(member, chat_id, message_id, context):
     member_dict = VERIFIED_USER_WAITLIST.pop(member.id, None)
     if not member_dict:
         return
-    member_status = member_dict.get("status")
-    if not member_status:
-        try:
+    if not member_dict.get("status"):
+        with suppress(Exception):
             bot.unban_chat_member(chat_id, member.id)
-        except Exception:
-            pass
-
-        try:
+        with suppress(Exception):
             bot.edit_message_text(
                 "Đã mời thành viên rời nhóm do quá thời gian xác minh.",
                 chat_id=chat_id,
                 message_id=message_id,
             )
-        except Exception:
-            pass
 
 
 def left_member(update: Update, context: CallbackContext):
     bot = context.bot
     chat = update.effective_chat
     user = update.effective_user
+    msg = update.effective_message
+    if not chat or not user or not msg:
+        return
+
     should_goodbye, cust_goodbye, goodbye_type = sql.get_gdbye_pref(chat.id)
 
     if user.id == bot.id:
         return
 
     if should_goodbye:
-        reply = update.message.message_id
+        reply_id = msg.message_id
         cleanserv = sql.clean_service(chat.id)
         if cleanserv:
-            try:
-                dispatcher.bot.delete_message(chat.id, update.message.message_id)
-            except BadRequest:
-                pass
-            reply = False
+            with suppress(BadRequest):
+                bot.delete_message(chat.id, msg.message_id)
+            reply_id = None
 
-        left_mem = update.effective_message.left_chat_member
+        left_mem = msg.left_chat_member
         if left_mem:
-            if is_user_gbanned(left_mem.id):
+            if is_user_blacklisted(left_mem.id):
                 return
 
             if left_mem.id == bot.id:
                 return
 
-            if goodbye_type != sql.Types.TEXT and goodbye_type != sql.Types.BUTTON_TEXT:
-                ENUM_FUNC_MAP[goodbye_type](chat.id, cust_goodbye)
-                return
-
             first_name = left_mem.first_name or "Thành viên"
             default_vn_goodbye = f"Tạm biệt {escape_markdown(first_name)}!"
+
+            if goodbye_type != sql.Types.TEXT and goodbye_type != sql.Types.BUTTON_TEXT:
+                try:
+                    ENUM_FUNC_MAP[goodbye_type](chat.id, cust_goodbye)
+                except BadRequest:
+                    send(update, default_vn_goodbye, None, default_vn_goodbye, reply_to_id=reply_id)
+                return
 
             if cust_goodbye and cust_goodbye != sql.DEFAULT_GOODBYE:
                 if left_mem.last_name:
                     fullname = escape_markdown(f"{first_name} {left_mem.last_name}")
                 else:
                     fullname = escape_markdown(first_name)
-                count = chat.get_member_count()
-                mention = mention_markdown(left_mem.id, first_name)
+                try:
+                    count = chat.get_member_count()
+                except BadRequest:
+                    count = 0
+                mention = mention_markdown(left_mem.id, escape_markdown(first_name))
                 if left_mem.username:
                     username = "@" + escape_markdown(left_mem.username)
                 else:
@@ -533,7 +601,7 @@ def left_member(update: Update, context: CallbackContext):
                     username=username,
                     mention=mention,
                     count=count,
-                    chatname=escape_markdown(chat.title),
+                    chatname=escape_markdown(chat.title or ""),
                     id=left_mem.id,
                 )
                 buttons = sql.get_gdbye_buttons(chat.id)
@@ -543,7 +611,7 @@ def left_member(update: Update, context: CallbackContext):
                 keyb = []
 
             keyboard = InlineKeyboardMarkup(keyb)
-            send(update, res, keyboard, default_vn_goodbye)
+            send(update, res, keyboard, default_vn_goodbye, reply_to_id=reply_id)
 
 
 @user_admin
@@ -573,19 +641,26 @@ def welcome(update: Update, context: CallbackContext):
                 send(update, welcome_m, keyboard, CUSTOM_DEFAULT_WELCOME)
         else:
             buttons = sql.get_welc_buttons(chat.id)
-            if noformat:
-                welcome_m += revert_buttons(buttons)
-                ENUM_FUNC_MAP[welcome_type](chat.id, cust_content, caption=welcome_m)
-            else:
-                keyb = build_keyboard(buttons)
-                keyboard = InlineKeyboardMarkup(keyb)
-                ENUM_FUNC_MAP[welcome_type](
-                    chat.id,
-                    cust_content,
-                    caption=welcome_m,
-                    reply_markup=keyboard,
-                    parse_mode=ParseMode.MARKDOWN,
-                    disable_web_page_previews=True,
+            try:
+                if noformat:
+                    welcome_m += revert_buttons(buttons)
+                    if welcome_type == sql.Types.STICKER.value:
+                        ENUM_FUNC_MAP[welcome_type](chat.id, cust_content)
+                    else:
+                        ENUM_FUNC_MAP[welcome_type](chat.id, cust_content, caption=welcome_m)
+                else:
+                    keyb = build_keyboard(buttons)
+                    keyboard = InlineKeyboardMarkup(keyb)
+                    ENUM_FUNC_MAP[welcome_type](
+                        chat.id,
+                        cust_content,
+                        caption=welcome_m,
+                        reply_markup=keyboard,
+                        parse_mode=ParseMode.MARKDOWN,
+                    )
+            except BadRequest as excp:
+                update.effective_message.reply_text(
+                    f"⚠️ Không thể gửi phương tiện lời chào đã lưu ({excp.message}). Hãy dùng /setwelcome để cài đặt lại."
                 )
 
     elif len(args) >= 1:
@@ -612,7 +687,7 @@ def goodbye(update: Update, context: CallbackContext):
     args = context.args
     chat = update.effective_chat
 
-    if not args or args[0] == "noformat":
+    if not args or args[0].lower() == "noformat":
         noformat = True
         pref, goodbye_m, goodbye_type = sql.get_gdbye_pref(chat.id)
         if not goodbye_m or goodbye_m == sql.DEFAULT_GOODBYE:
@@ -624,7 +699,7 @@ def goodbye(update: Update, context: CallbackContext):
             parse_mode=ParseMode.MARKDOWN,
         )
 
-        if goodbye_type == sql.Types.BUTTON_TEXT:
+        if goodbye_type in (sql.Types.BUTTON_TEXT, sql.Types.TEXT):
             buttons = sql.get_gdbye_buttons(chat.id)
             if noformat:
                 goodbye_m += revert_buttons(buttons)
@@ -634,11 +709,16 @@ def goodbye(update: Update, context: CallbackContext):
                 keyboard = InlineKeyboardMarkup(keyb)
                 send(update, goodbye_m, keyboard, "Tạm biệt {first}!")
         else:
-            if noformat:
-                ENUM_FUNC_MAP[goodbye_type](chat.id, goodbye_m)
-            else:
-                ENUM_FUNC_MAP[goodbye_type](
-                    chat.id, goodbye_m, parse_mode=ParseMode.MARKDOWN
+            try:
+                if noformat:
+                    ENUM_FUNC_MAP[goodbye_type](chat.id, goodbye_m)
+                else:
+                    ENUM_FUNC_MAP[goodbye_type](
+                        chat.id, goodbye_m, parse_mode=ParseMode.MARKDOWN
+                    )
+            except BadRequest as excp:
+                update.effective_message.reply_text(
+                    f"⚠️ Không thể gửi phương tiện lời tạm biệt đã lưu ({excp.message}). Hãy dùng /setgoodbye để cài đặt lại."
                 )
 
     elif len(args) >= 1:
@@ -673,9 +753,9 @@ def set_welcome(update: Update, context: CallbackContext) -> str:
     msg.reply_text("Đã thiết lập lời chào tùy chỉnh thành công!")
 
     return (
-        f"<b>{html.escape(chat.title)}:</b>\n"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
         f"#SET_WELCOME\n"
-        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
         f"Đã cập nhật lời chào thành viên mới."
     )
 
@@ -692,9 +772,9 @@ def reset_welcome(update: Update, context: CallbackContext) -> str:
     )
 
     return (
-        f"<b>{html.escape(chat.title)}:</b>\n"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
         f"#RESET_WELCOME\n"
-        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
         f"Đã đặt lại lời chào về mặc định."
     )
 
@@ -714,9 +794,9 @@ def set_goodbye(update: Update, context: CallbackContext) -> str:
     sql.set_custom_gdbye(chat.id, content or text, data_type, buttons)
     msg.reply_text("Đã thiết lập lời tạm biệt tùy chỉnh thành công!")
     return (
-        f"<b>{html.escape(chat.title)}:</b>\n"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
         f"#SET_GOODBYE\n"
-        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
         f"Đã cập nhật lời tạm biệt thành viên."
     )
 
@@ -733,9 +813,9 @@ def reset_goodbye(update: Update, context: CallbackContext) -> str:
     )
 
     return (
-        f"<b>{html.escape(chat.title)}:</b>\n"
+        f"<b>{html.escape(chat.title or '')}:</b>\n"
         f"#RESET_GOODBYE\n"
-        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+        f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
         f"Đã đặt lại lời tạm biệt về mặc định."
     )
 
@@ -753,31 +833,31 @@ def welcomemute(update: Update, context: CallbackContext) -> str:
             sql.set_welcome_mutes(chat.id, False)
             msg.reply_text("Đã tắt tính năng hạn chế thành viên mới tham gia nhóm!")
             return (
-                f"<b>{html.escape(chat.title)}:</b>\n"
+                f"<b>{html.escape(chat.title or '')}:</b>\n"
                 f"#WELCOME_MUTE\n"
-                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
                 f"Đã tắt welcomemute (<b>OFF</b>)."
             )
-        elif args[0].lower() in ["soft"]:
+        elif args[0].lower() == "soft":
             sql.set_welcome_mutes(chat.id, "soft")
             msg.reply_text(
                 "Thành viên mới tham gia sẽ bị hạn chế gửi phương tiện/nhãn dán trong 24 giờ đầu."
             )
             return (
-                f"<b>{html.escape(chat.title)}:</b>\n"
+                f"<b>{html.escape(chat.title or '')}:</b>\n"
                 f"#WELCOME_MUTE\n"
-                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
                 f"Đã đặt chế độ welcomemute sang <b>SOFT</b>."
             )
-        elif args[0].lower() in ["strong"]:
+        elif args[0].lower() == "strong":
             sql.set_welcome_mutes(chat.id, "strong")
             msg.reply_text(
                 "Thành viên mới tham gia sẽ bị tạm khóa nhắn tin cho đến khi nhấn nút xác minh trong vòng 120 giây."
             )
             return (
-                f"<b>{html.escape(chat.title)}:</b>\n"
+                f"<b>{html.escape(chat.title or '')}:</b>\n"
                 f"#WELCOME_MUTE\n"
-                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+                f"<b>• Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
                 f"Đã đặt chế độ welcomemute sang <b>STRONG</b>."
             )
         else:
@@ -819,18 +899,18 @@ def clean_welcome(update: Update, context: CallbackContext) -> str:
         sql.set_clean_welcome(str(chat.id), True)
         update.effective_message.reply_text("Đã bật tự động xóa tin nhắn chào mừng cũ!")
         return (
-            f"<b>{html.escape(chat.title)}:</b>\n"
+            f"<b>{html.escape(chat.title or '')}:</b>\n"
             f"#CLEAN_WELCOME\n"
-            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
             f"Đã bật cleanwelcome (<code>ON</code>)."
         )
     elif args[0].lower() in ("off", "no"):
         sql.set_clean_welcome(str(chat.id), False)
         update.effective_message.reply_text("Đã tắt tự động xóa tin nhắn chào mừng cũ.")
         return (
-            f"<b>{html.escape(chat.title)}:</b>\n"
+            f"<b>{html.escape(chat.title or '')}:</b>\n"
             f"#CLEAN_WELCOME\n"
-            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name))}\n"
+            f"<b>Quản trị viên:</b> {mention_html(user.id, html.escape(user.first_name or 'Admin'))}\n"
             f"Đã tắt cleanwelcome (<code>OFF</code>)."
         )
     else:
@@ -839,7 +919,7 @@ def clean_welcome(update: Update, context: CallbackContext) -> str:
 
 
 @user_admin
-def cleanservice(update: Update, context: CallbackContext) -> str:
+def cleanservice(update: Update, context: CallbackContext):
     args = context.args
     chat = update.effective_chat
     if chat.type != chat.PRIVATE:
@@ -879,7 +959,9 @@ def user_button(update: Update, context: CallbackContext):
     user = update.effective_user
     query = update.callback_query
     bot = context.bot
-    match = re.match(r"user_join_\((.+?)\)", query.data)
+    match = re.match(r"user_join_\((.+?)\)", query.data or "")
+    if not match:
+        return
     message = update.effective_message
     join_user = int(match.group(1))
 
@@ -889,51 +971,53 @@ def user_button(update: Update, context: CallbackContext):
         if not member_dict:
             query.answer(text="Phiên xác minh đã hết hạn!")
             return
-        member_dict["status"] = True
-        VERIFIED_USER_WAITLIST.update({user.id: member_dict})
         query.answer(text="Xác minh thành công! Bạn đã có thể nhắn tin.")
-        bot.restrict_chat_member(
-            chat.id,
-            user.id,
-            permissions=ChatPermissions(
-                can_send_messages=True,
-                can_invite_users=True,
-                can_pin_messages=True,
-                can_send_polls=True,
-                can_change_info=True,
-                can_send_media_messages=True,
-                can_send_other_messages=True,
-                can_add_web_page_previews=True,
-            ),
-        )
-        try:
-            bot.deleteMessage(chat.id, message.message_id)
-        except Exception:
-            pass
+        with suppress(BadRequest):
+            bot.restrict_chat_member(
+                chat.id,
+                user.id,
+                permissions=ChatPermissions(
+                    can_send_messages=True,
+                    can_invite_users=True,
+                    can_pin_messages=True,
+                    can_send_polls=True,
+                    can_change_info=True,
+                    can_send_media_messages=True,
+                    can_send_other_messages=True,
+                    can_add_web_page_previews=True,
+                ),
+            )
+        with suppress(Exception):
+            bot.delete_message(chat.id, message.message_id)
+
         if member_dict["should_welc"]:
+            sent = None
             if member_dict["media_wel"]:
-                sent = ENUM_FUNC_MAP[member_dict["welc_type"]](
-                    member_dict["chat_id"],
-                    member_dict["cust_content"],
-                    caption=member_dict["res"],
-                    reply_markup=member_dict["keyboard"],
-                    parse_mode="markdown",
-                )
+                media_kwargs = {"reply_markup": member_dict["keyboard"]}
+                if member_dict["welc_type"] != sql.Types.STICKER.value:
+                    media_kwargs["caption"] = member_dict["res"]
+                    media_kwargs["parse_mode"] = ParseMode.MARKDOWN
+                try:
+                    sent = ENUM_FUNC_MAP[member_dict["welc_type"]](
+                        member_dict["chat_id"],
+                        member_dict["cust_content"],
+                        **media_kwargs,
+                    )
+                except BadRequest:
+                    pass
             else:
                 sent = send(
                     member_dict["update"],
                     member_dict["res"],
                     member_dict["keyboard"],
                     member_dict["backup_message"],
+                    reply_to_id=None,
                 )
 
             prev_welc = sql.get_clean_pref(chat.id)
             if prev_welc:
-                try:
+                with suppress(BadRequest):
                     bot.delete_message(chat.id, prev_welc)
-                except BadRequest:
-                    pass
-
                 if sent:
                     sql.set_clean_welcome(chat.id, sent.message_id)
 
