@@ -20,8 +20,6 @@ from FallenRobot.modules.disable import DisableAbleCommandHandler
 from FallenRobot.modules.helper_funcs.alternate import send_message, typing_action
 from FallenRobot.modules.helper_funcs.chat_status import user_admin
 from FallenRobot.modules.helper_funcs.extraction import extract_text
-from FallenRobot.modules.helper_funcs.filters import CustomFilters
-from FallenRobot.modules.helper_funcs.handlers import MessageHandlerChecker
 from FallenRobot.modules.helper_funcs.misc import build_keyboard_parser
 from FallenRobot.modules.helper_funcs.msg_types import get_filter_type
 from FallenRobot.modules.helper_funcs.string_handling import (
@@ -52,7 +50,7 @@ def list_handlers(update, context):
     user = update.effective_user
 
     conn = connected(context.bot, update, chat, user.id, need_admin=False)
-    if not conn is False:
+    if conn is not False:
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
         filter_list = "*Danh sách bộ lọc tại {}:*\n"
@@ -102,7 +100,7 @@ def filters(update, context):
     args = msg.text.split(None, 1)
 
     conn = connected(context.bot, update, chat, user.id)
-    if not conn is False:
+    if conn is not False:
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
     else:
@@ -126,19 +124,28 @@ def filters(update, context):
                 "Vui lòng nhập từ khóa kích hoạt cho bộ lọc này!",
             )
             return
-        else:
-            keyword = args[1]
+        extracted_kw = split_quotes(args[1])
+        keyword = (extracted_kw[0] if extracted_kw else args[1]).strip().lower()
     else:
         extracted = split_quotes(args[1])
         if len(extracted) < 1:
             return
-        keyword = extracted[0].lower()
+        keyword = extracted[0].strip().lower()
+
+    if not keyword:
+        send_message(
+            update.effective_message,
+            "Từ khóa kích hoạt không hợp lệ!",
+        )
+        return
 
     for handler in dispatcher.handlers.get(HANDLER_GROUP, []):
         if handler.filters == (keyword, chat_id):
             dispatcher.remove_handler(handler, HANDLER_GROUP)
 
     text, file_type, file_id = get_filter_type(msg)
+    buttons = []
+
     if not msg.reply_to_message and len(extracted) >= 2:
         offset = len(extracted[1]) - len(msg.text)
         text, buttons = button_markdown_parser(
@@ -161,7 +168,9 @@ def filters(update, context):
             text_to_parsing = ""
         offset = len(text_to_parsing)
         text, buttons = button_markdown_parser(
-            text_to_parsing, entities=msg.parse_entities(), offset=offset
+            text_to_parsing,
+            entities=msg.reply_to_message.parse_entities(),
+            offset=offset,
         )
         text = text.strip()
 
@@ -172,25 +181,6 @@ def filters(update, context):
         )
         return
 
-    elif msg.reply_to_message:
-        if msg.reply_to_message.text:
-            text_to_parsing = msg.reply_to_message.text
-        elif msg.reply_to_message.caption:
-            text_to_parsing = msg.reply_to_message.caption
-        else:
-            text_to_parsing = ""
-        offset = len(text_to_parsing)
-        text, buttons = button_markdown_parser(
-            text_to_parsing, entities=msg.parse_entities(), offset=offset
-        )
-        text = text.strip()
-        if (msg.reply_to_message.text or msg.reply_to_message.caption) and not text:
-            send_message(
-                update.effective_message,
-                "Thiếu nội dung văn bản — bạn không thể chỉ tạo nút bấm mà không có nội dung đi kèm!",
-            )
-            return
-
     else:
         send_message(update.effective_message, "Cú pháp bộ lọc không hợp lệ!")
         return
@@ -200,7 +190,7 @@ def filters(update, context):
     if add is True:
         send_message(
             update.effective_message,
-            "Đã lưu bộ lọc '{}' tại *{}*!".format(keyword, chat_name),
+            "Đã lưu bộ lọc '{}' tại *{}*!".format(escape_markdown(keyword), chat_name),
             parse_mode=telegram.ParseMode.MARKDOWN,
         )
     raise DispatcherHandlerStop
@@ -215,7 +205,7 @@ def stop_filter(update, context):
     args = update.effective_message.text.split(None, 1)
 
     conn = connected(context.bot, update, chat, user.id)
-    if not conn is False:
+    if conn is not False:
         chat_id = conn
         chat_name = dispatcher.bot.getChat(conn).title
     else:
@@ -235,12 +225,15 @@ def stop_filter(update, context):
         send_message(update.effective_message, "Hiện không có bộ lọc nào đang hoạt động tại đây!")
         return
 
+    extracted_kw = split_quotes(args[1])
+    target_kw = (extracted_kw[0] if extracted_kw else args[1]).strip().lower()
+
     for keyword in chat_filters:
-        if keyword == args[1].lower():
+        if keyword.lower() == target_kw:
             sql.remove_filter(chat_id, keyword)
             send_message(
                 update.effective_message,
-                "Đã tắt bộ lọc `{}` tại *{}*.".format(keyword, chat_name),
+                "Đã tắt bộ lọc `{}` tại *{}*.".format(escape_markdown(keyword), chat_name),
                 parse_mode=telegram.ParseMode.MARKDOWN,
             )
             raise DispatcherHandlerStop
@@ -255,19 +248,33 @@ def reply_filter(update, context):
     chat = update.effective_chat
     message = update.effective_message
 
-    if not update.effective_user or update.effective_user.id == 777000:
+    if not chat or not message:
         return
-    to_match = extract_text(message)
+    if update.effective_user and (update.effective_user.is_bot or update.effective_user.id == 777000):
+        return
+
+    to_match = (extract_text(message) or message.text or message.caption or "").strip()
     if not to_match:
         return
 
+    # Bỏ qua các lệnh quản trị filter để tránh tự kích hoạt khi admin gõ /filter hoặc /stop
+    if re.match(r"^[!/](?:filter|stop)(?:@\w+)?(?:\s|$)", to_match, flags=re.IGNORECASE):
+        return
+
     chat_filters = sql.get_chat_triggers(chat.id)
+    if not chat_filters:
+        return
+
     for keyword in chat_filters:
-        pattern = r"( |^|[^\w])" + re.escape(keyword) + r"( |$|[^\w])"
+        clean_kw = (keyword or "").strip()
+        if not clean_kw:
+            continue
+        pattern = r"(?:^|\s|[^\w])" + re.escape(clean_kw) + r"(?:$|\s|[^\w])"
         if re.search(pattern, to_match, flags=re.IGNORECASE):
-            if MessageHandlerChecker.check_user(update.effective_user.id):
-                return
             filt = sql.get_filter(chat.id, keyword)
+            if not filt:
+                continue
+
             if filt.reply == "there is should be a new reply":
                 buttons = sql.get_buttons(chat.id, filt.keyword)
                 keyb = build_keyboard_parser(context.bot, chat.id, buttons)
@@ -308,6 +315,7 @@ def reply_filter(update, context):
                                 context.bot.send_message(
                                     chat.id,
                                     "Không thể gửi tin nhắn, ID nhãn dán (sticker) không hợp lệ.",
+                                    skip_cleanup=True,
                                 )
                                 return
                             else:
@@ -316,7 +324,7 @@ def reply_filter(update, context):
                     valid_format = escape_invalid_curly_brackets(
                         text, VALID_WELCOME_FORMATTERS
                     )
-                    if valid_format:
+                    if valid_format and message.from_user:
                         filtext = valid_format.format(
                             first=escape(message.from_user.first_name),
                             last=escape(
@@ -349,7 +357,7 @@ def reply_filter(update, context):
                             id=message.from_user.id,
                         )
                     else:
-                        filtext = ""
+                        filtext = text
                 else:
                     filtext = ""
 
@@ -362,6 +370,7 @@ def reply_filter(update, context):
                             parse_mode=ParseMode.HTML,
                             disable_web_page_preview=True,
                             reply_markup=keyboard,
+                            skip_cleanup=True,
                         )
                     except BadRequest as excp:
                         error_catch = get_exception(excp, filt, chat)
@@ -373,6 +382,7 @@ def reply_filter(update, context):
                                     parse_mode=ParseMode.HTML,
                                     disable_web_page_preview=True,
                                     reply_markup=keyboard,
+                                    skip_cleanup=True,
                                 )
                             except BadRequest as excp:
                                 LOGGER.exception("Error in filters: " + excp.message)
@@ -412,6 +422,7 @@ def reply_filter(update, context):
                             reply_to_message_id=message.message_id,
                             parse_mode=ParseMode.HTML,
                             reply_markup=keyboard,
+                            skip_cleanup=True,
                         )
                     except BadRequest:
                         send_message(
@@ -423,15 +434,15 @@ def reply_filter(update, context):
                 if filt.is_sticker:
                     message.reply_sticker(filt.reply)
                 elif filt.is_document:
-                    message.reply_document(filt.reply)
+                    message.reply_document(filt.reply, skip_cleanup=True)
                 elif filt.is_image:
-                    message.reply_photo(filt.reply)
+                    message.reply_photo(filt.reply, skip_cleanup=True)
                 elif filt.is_audio:
                     message.reply_audio(filt.reply)
                 elif filt.is_voice:
                     message.reply_voice(filt.reply)
                 elif filt.is_video:
-                    message.reply_video(filt.reply)
+                    message.reply_video(filt.reply, skip_cleanup=True)
                 elif filt.has_markdown:
                     buttons = sql.get_buttons(chat.id, filt.keyword)
                     keyb = build_keyboard_parser(context.bot, chat.id, buttons)
@@ -444,6 +455,7 @@ def reply_filter(update, context):
                             parse_mode=ParseMode.MARKDOWN,
                             disable_web_page_preview=True,
                             reply_markup=keyboard,
+                            skip_cleanup=True,
                         )
                     except BadRequest as excp:
                         if excp.message == "Unsupported url protocol":
@@ -463,6 +475,7 @@ def reply_filter(update, context):
                                     parse_mode=ParseMode.MARKDOWN,
                                     disable_web_page_preview=True,
                                     reply_markup=keyboard,
+                                    skip_cleanup=True,
                                 )
                             except BadRequest as excp:
                                 LOGGER.exception("Error in filters: " + excp.message)
@@ -485,7 +498,9 @@ def reply_filter(update, context):
 
                 else:
                     try:
-                        send_message(update.effective_message, filt.reply)
+                        send_message(
+                            update.effective_message, filt.reply, skip_cleanup=True
+                        )
                     except BadRequest as excp:
                         LOGGER.exception("Error in filters: " + excp.message)
                 break
@@ -634,7 +649,7 @@ LIST_HANDLER = DisableAbleCommandHandler(
     "filters", list_handlers, admin_ok=True, run_async=True
 )
 CUST_FILTER_HANDLER = MessageHandler(
-    CustomFilters.has_text & ~Filters.update.edited_message,
+    (Filters.text | Filters.caption) & ~Filters.update.edited_message,
     reply_filter,
     run_async=True,
 )
