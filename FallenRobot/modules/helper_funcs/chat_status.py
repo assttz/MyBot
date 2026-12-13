@@ -16,6 +16,7 @@ from FallenRobot import (
     WOLVES,
     dispatcher,
 )
+from FallenRobot.modules.sql.approve_sql import is_approved
 
 # ==============================================================================
 # BỘ NHỚ ĐỆM API TELEGRAM (TTL CACHE GIỚI HẠN CỨNG CHỐNG TRÀN RAM)
@@ -82,7 +83,11 @@ Bot.get_chat_administrators = _cached_bot_get_chat_administrators
 
 
 def is_whitelist_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
-    return any(user_id in user for user in [WOLVES, TIGERS, DEMONS, DRAGONS, DEV_USERS])
+    if any(user_id in user for user in [WOLVES, TIGERS, DEMONS, DRAGONS, DEV_USERS]):
+        return True
+    if chat and getattr(chat, "id", None) and chat.type != "private":
+        return bool(is_approved(chat.id, user_id))
+    return False
 
 
 def is_support_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
@@ -141,6 +146,7 @@ def is_user_ban_protected(chat: Chat, user_id: int, member: ChatMember = None) -
         or user_id in TIGERS
         or chat.all_members_are_administrators
         or user_id in [777000, 1087968824]
+        or is_approved(chat.id, user_id)
     ):
         return True
 
