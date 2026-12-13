@@ -3,6 +3,7 @@ import threading
 import time
 from typing import Dict, Tuple
 
+import requests
 from sqlalchemy import BigInteger, Column, String
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from telegram import (
@@ -22,7 +23,7 @@ from telegram.ext import (
 )
 from telegram.utils.helpers import mention_html
 
-from FallenRobot import LOGGER, dispatcher
+from FallenRobot import LOGGER, TOKEN, dispatcher
 from FallenRobot.modules.helper_funcs.chat_status import (
     bot_admin,
     is_user_admin,
@@ -78,6 +79,27 @@ def _get_username_or_mention(user) -> str:
     if getattr(user, "username", None):
         return f"@{html.escape(user.username)}"
     return mention_html(user.id, html.escape(user.first_name or str(user.id)))
+
+
+def _call_set_chat_member_tag(chat_id: int, user_id: int, tag: str = "") -> Tuple[bool, str]:
+    """
+    Gọi trực tiếp Telegram Bot API setChatMemberTag (hỗ trợ gắn tag xám cho thành viên thường
+    mà không cần phong Admin). Truyền tag="" để gỡ tag hiện tại.
+    """
+    url = f"https://api.telegram.org/bot{TOKEN}/setChatMemberTag"
+    payload = {
+        "chat_id": chat_id,
+        "user_id": user_id,
+        "tag": tag,
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=10)
+        data = resp.json()
+        if resp.status_code == 200 and data.get("ok"):
+            return True, ""
+        return False, data.get("description", f"HTTP {resp.status_code}")
+    except Exception as exc:
+        return False, str(exc)
 
 
 # ==============================================================================
@@ -261,7 +283,7 @@ def report_action_callback(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 2. LỆNH /settag (CHỈ DÀNH CHO ADMIN)
+# 2. LỆNH /settag (ĐẶT THẺ THÀNH VIÊN / TAG XÁM — KHÔNG PHONG ADMIN)
 # ==============================================================================
 @bot_admin
 @user_admin
@@ -277,15 +299,20 @@ def set_member_tag(update: Update, context: CallbackContext):
     user_id, tag_text = extract_user_and_text(message, args)
     if not user_id:
         message.reply_text(
-            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của người muốn đặt tag."
+            "Không xác định được người dùng. Vui lòng nhập ID Telegram, @username hoặc reply tin nhắn của thành viên muốn đặt thẻ."
         )
         return
 
     if not tag_text or not tag_text.strip():
-        message.reply_text("Vui lòng nhập nội dung tag muốn đặt cho thành viên này.")
+        message.reply_text(
+            "Vui lòng nhập nội dung thẻ thành viên (tối đa 16 ký tự, không chứa emoji) hoặc nhập <code>clear</code> để gỡ thẻ.",
+            parse_mode=ParseMode.HTML,
+        )
         return
 
-    tag_clean = tag_text.strip()[:16]
+    raw_tag = tag_text.strip()
+    is_clear = raw_tag.lower() in ("clear", "xoa", "xóa", "none", "off", "-")
+    tag_clean = "" if is_clear else raw_tag[:16]
 
     try:
         member = chat.get_member(user_id)
@@ -293,37 +320,31 @@ def set_member_tag(update: Update, context: CallbackContext):
         message.reply_text("Không tìm thấy thành viên này trong nhóm.")
         return
 
-    if member.status == "creator":
-        message.reply_text("Không thể chỉnh sửa tag của Chủ nhóm.")
+    if member.status in ("creator", "administrator"):
+        message.reply_text(
+            "Lệnh /settag chỉ dùng để gắn thẻ thành viên thường (tag xám). Với Quản trị viên, hãy dùng lệnh /title."
+        )
         return
 
-    try:
-        if member.status != "administrator":
-            context.bot.promote_chat_member(
-                chat_id=chat.id,
-                user_id=user_id,
-                can_manage_chat=True,
-                can_change_info=False,
-                can_delete_messages=False,
-                can_invite_users=False,
-                can_restrict_members=False,
-                can_pin_messages=False,
-                can_promote_members=False,
-                can_manage_voice_chats=False,
+    ok, err_desc = _call_set_chat_member_tag(chat.id, user_id, tag_clean)
+    target_mention = mention_html(member.user.id, html.escape(member.user.first_name or str(user_id)))
+
+    if ok:
+        if is_clear:
+            message.reply_text(
+                f"Đã gỡ thẻ thành viên của {target_mention}.",
+                parse_mode=ParseMode.HTML,
             )
-        context.bot.set_chat_administrator_custom_title(
-            chat_id=chat.id,
-            user_id=user_id,
-            custom_title=tag_clean,
-        )
-        target_mention = mention_html(member.user.id, html.escape(member.user.first_name))
+        else:
+            message.reply_text(
+                f"Đã đặt thẻ thành viên (tag xám) cho {target_mention} thành: <b>{html.escape(tag_clean)}</b>",
+                parse_mode=ParseMode.HTML,
+            )
+    else:
         message.reply_text(
-            f"Đã đặt tag thành viên cho {target_mention} thành: <b>{html.escape(tag_clean)}</b>",
+            f"Không thể cập nhật thẻ thành viên (Bot cần được bật quyền <b>Quản lý thẻ / Manage Tags</b> trong nhóm và thẻ không được chứa emoji).\n"
+            f"Chi tiết: <code>{html.escape(err_desc)}</code>",
             parse_mode=ParseMode.HTML,
-        )
-    except BadRequest as excp:
-        message.reply_text(
-            f"Không thể đặt tag cho thành viên này (Bot cần có quyền Thêm quản trị viên mới).\nChi tiết: {excp.message}"
         )
 
 
@@ -418,7 +439,7 @@ __help__ = """
  ❍ *Tự động theo dõi tên:* Bot tự động thông báo khi thành viên thay đổi tên hiển thị hoặc `@username`.
 
 *Chỉ dành cho Quản trị viên:*
- ❍ /settag <ID / @username / reply> <tag>*:* Đặt danh hiệu (tag) tùy chỉnh cho thành viên trong nhóm.
+ ❍ /settag <ID / @username / reply> <tag>*:* Đặt thẻ thành viên (tag xám, tối đa 16 ký tự, không emoji) mà không cần phong Admin. Dùng `clear` để gỡ thẻ.
 """
 
 __mod_name__ = "Group"
