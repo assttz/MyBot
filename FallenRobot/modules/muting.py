@@ -8,7 +8,7 @@ from telegram.error import BadRequest
 from telegram.ext import CallbackContext, CommandHandler
 from telegram.utils.helpers import mention_html
 
-from FallenRobot import LOGGER, TIGERS, dispatcher
+from FallenRobot import LOGGER, TIGERS, WOLVES, dispatcher
 from FallenRobot.modules.helper_funcs.chat_status import (
     bot_admin,
     can_restrict,
@@ -21,6 +21,7 @@ from FallenRobot.modules.helper_funcs.extraction import (
     extract_user_and_text,
 )
 from FallenRobot.modules.log_channel import loggable
+from FallenRobot.modules.sql.approve_sql import is_approved
 
 
 def parse_mute_time(time_val: str) -> Optional[int]:
@@ -72,8 +73,13 @@ def check_user(user_id: int, bot: Bot, chat: Chat) -> Optional[str]:
     if user_id == bot.id:
         return "Tôi không thể tự cấm chat chính mình!"
 
-    if is_user_admin(chat, user_id, member) or user_id in TIGERS:
-        return "Không thể cấm chat Quản trị viên hoặc người dùng được bảo vệ."
+    if (
+        is_user_admin(chat, user_id, member)
+        or user_id in TIGERS
+        or user_id in WOLVES
+        or is_approved(chat.id, user_id)
+    ):
+        return "Không thể cấm chat Quản trị viên hoặc thành viên trong Whitelist."
 
     return None
 
