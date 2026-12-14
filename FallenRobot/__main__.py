@@ -2,7 +2,9 @@ import gc
 import html
 import importlib
 import json
+import os
 import re
+import threading
 import time
 import traceback
 
@@ -365,54 +367,169 @@ def start(update: Update, context: CallbackContext):
         )
 
 
-def error_handler(update, context):
-    """Ghi log lỗi và gửi thông báo về OWNER_ID (bỏ qua lỗi mạng tạm thời)."""
-    if isinstance(context.error, (TimedOut, NetworkError)):
+# ==============================================================================
+# BÁO LỖI TỰ ĐỘNG VỀ PM OWNER (GHI RÕ MODULE, VỊ TRÍ DÒNG CODE & CHI TIẾT LỖI)
+# ==============================================================================
+_GLOBAL_ERR_LOCK = threading.Lock()
+_GLOBAL_ERR_CACHE = {}
+_GLOBAL_ERR_COOLDOWN = 300.0  # Chống spam cùng 1 lỗi trong 5 phút
+
+
+def _detect_faulty_module(tb_frames) -> Tuple[str, str]:
+    """Trích xuất tên module thuộc FallenRobot và dòng code gây lỗi từ traceback."""
+    module_label = "Hệ thống lõi (FallenRobot)"
+    location_label = "Không rõ vị trí"
+
+    if not tb_frames:
+        return module_label, location_label
+
+    # Ưu tiên frame cuối cùng nằm trong thư mục FallenRobot/modules/
+    chosen_frame = None
+    for frame in reversed(tb_frames):
+        norm_path = (frame.filename or "").replace("\\", "/")
+        if "/FallenRobot/modules/" in norm_path and not norm_path.endswith("/__init__.py"):
+            chosen_frame = frame
+            break
+
+    # Nếu không nằm trong modules/, tìm frame cuối cùng thuộc FallenRobot/
+    if chosen_frame is None:
+        for frame in reversed(tb_frames):
+            norm_path = (frame.filename or "").replace("\\", "/")
+            if "/FallenRobot/" in norm_path:
+                chosen_frame = frame
+                break
+
+    if chosen_frame is None:
+        chosen_frame = tb_frames[-1]
+
+    norm_path = (chosen_frame.filename or "").replace("\\", "/")
+    base_name = os.path.basename(norm_path) or "unknown.py"
+    mod_stem = os.path.splitext(base_name)[0]
+
+    if "/FallenRobot/modules/sql/" in norm_path:
+        module_label = f"Database SQL ({base_name})"
+    elif "/FallenRobot/modules/helper_funcs/" in norm_path:
+        module_label = f"Helper ({base_name})"
+    elif "/FallenRobot/modules/" in norm_path:
+        friendly_name = CUSTOM_MOD_NAMES.get(mod_stem.lower(), mod_stem)
+        module_label = f"{friendly_name} ({base_name})"
+    else:
+        module_label = f"Core ({base_name})"
+
+    location_label = f"{base_name}:{chosen_frame.lineno} trong {chosen_frame.name}()"
+    return module_label, location_label
+
+
+def report_module_error_to_owner(
+    bot,
+    module_name: str,
+    error_detail: str,
+    location: str = "",
+    chat_info: str = "",
+    user_info: str = "",
+):
+    """Hàm dùng chung để gửi báo lỗi chi tiết về chat riêng của Owner."""
+    if not OWNER_ID or not bot:
         return
 
-    LOGGER.error(msg="Exception while handling an update:", exc_info=context.error)
+    now = time.time()
+    dedup_key = f"{module_name}:{error_detail[:120]}"
+    with _GLOBAL_ERR_LOCK:
+        last_ts = _GLOBAL_ERR_CACHE.get(dedup_key, 0.0)
+        if (now - last_ts) < _GLOBAL_ERR_COOLDOWN:
+            return
+        if len(_GLOBAL_ERR_CACHE) > 200:
+            _GLOBAL_ERR_CACHE.clear()
+        _GLOBAL_ERR_CACHE[dedup_key] = now
 
-    tb_list = traceback.format_exception(
-        None, context.error, context.error.__traceback__
-    )
-    tb = "".join(tb_list)
+    lines = [
+        "🚨 <b>BÁO LỖI HỆ THỐNG BOT</b>",
+        f"• <b>Module:</b> <code>{html.escape(module_name)}</code>",
+    ]
+    if location:
+        lines.append(f"• <b>Vị trí:</b> <code>{html.escape(location)}</code>")
+    if chat_info:
+        lines.append(f"• <b>Nhóm chat:</b> {html.escape(chat_info)}")
+    if user_info:
+        lines.append(f"• <b>Người dùng:</b> {html.escape(user_info)}")
+    lines.append(f"• <b>Chi tiết lỗi:</b>\n<pre>{html.escape(error_detail[:2800])}</pre>")
 
-    update_str = (
-        json.dumps(update.to_dict(), indent=2, ensure_ascii=False)
-        if update
-        else "None"
-    )
-    message = (
-        "Đã xảy ra lỗi trong quá trình xử lý cập nhật:\n"
-        "<pre>update = {}</pre>\n\n"
-        "<pre>{}</pre>"
-    ).format(
-        html.escape(update_str),
-        html.escape(tb),
-    )
-
-    if len(message) >= 4096:
-        message = message[:4096]
+    text_msg = "\n".join(lines)[:4090]
     try:
-        context.bot.send_message(chat_id=OWNER_ID, text=message, parse_mode=ParseMode.HTML)
-    except Exception:
-        pass
+        bot.send_message(
+            chat_id=int(OWNER_ID),
+            text=text_msg,
+            parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
+        )
+    except Exception as send_exc:
+        LOGGER.warning(f"Không thể gửi báo lỗi về Owner: {send_exc}")
 
 
 def error_callback(update: Update, context: CallbackContext):
+    """Bắt toàn bộ ngoại lệ phát sinh trong các module, ghi log và gửi báo lỗi rõ module về Owner."""
     error = context.error
-    try:
-        raise error
-    except Unauthorized:
+    if error is None:
+        return
+
+    # Bỏ qua lỗi mạng tạm thời / timeout để tránh spam
+    if isinstance(error, (TimedOut, NetworkError)):
+        return
+
+    if isinstance(error, ChatMigrated):
+        LOGGER.info(f"Chat migrated to: {error}")
+        return
+
+    if isinstance(error, Unauthorized):
         LOGGER.debug(f"Unauthorized error: {error}")
-    except BadRequest as e:
-        LOGGER.debug(f"BadRequest caught: {e}")
-    except (TimedOut, NetworkError):
-        pass
-    except ChatMigrated as err:
-        LOGGER.info(f"Chat migrated to: {err}")
-    except TelegramError as e:
-        LOGGER.warning(f"TelegramError: {e}")
+        return
+
+    if isinstance(error, BadRequest):
+        err_msg_lower = str(error).lower()
+        # Bỏ qua các BadRequest vô hại thường gặp khi tin nhắn/query đã bị xóa trước đó
+        if any(
+            ign in err_msg_lower
+            for ign in (
+                "message is not modified",
+                "message to delete not found",
+                "message can't be deleted",
+                "query is too old",
+                "query_id_invalid",
+            )
+        ):
+            LOGGER.debug(f"Ignored benign BadRequest: {error}")
+            return
+
+    LOGGER.error(msg="Exception while handling an update:", exc_info=error)
+
+    tb_frames = traceback.extract_tb(error.__traceback__) if error.__traceback__ else []
+    module_label, location_label = _detect_faulty_module(tb_frames)
+
+    exc_type = type(error).__name__
+    exc_desc = str(error).strip() or repr(error)
+    tb_tail = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__, limit=5)
+    )
+    full_error_detail = f"[{exc_type}] {exc_desc}\n\n{tb_tail}".strip()
+
+    chat_info = ""
+    user_info = ""
+    if isinstance(update, Update):
+        if update.effective_chat:
+            c_title = update.effective_chat.title or "Chat riêng"
+            chat_info = f"{c_title} ({update.effective_chat.id})"
+        if update.effective_user:
+            u_name = update.effective_user.full_name or update.effective_user.first_name or "User"
+            user_info = f"{u_name} ({update.effective_user.id})"
+
+    report_module_error_to_owner(
+        bot=context.bot,
+        module_name=module_label,
+        error_detail=full_error_detail,
+        location=location_label,
+        chat_info=chat_info,
+        user_info=user_info,
+    )
 
 
 def help_button(update, context):
