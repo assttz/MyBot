@@ -105,7 +105,6 @@ def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
 
 
 def build_help_keyboard(page_num: int):
-    # Tạo bản sao dict hiển thị và gộp các module game thành 1 nút duy nhất "Games"
     display_dict = dict(HELPABLE)
     if GAME_MODULES or "games" not in display_dict:
         dummy_games = type("GamesMenuEntry", (), {"__mod_name__": "Games"})()
@@ -161,13 +160,11 @@ DATA_EXPORT = []
 CHAT_SETTINGS = {}
 USER_SETTINGS = {}
 
-# Danh sách tên file module thuộc nhóm Games (sẽ gom vào nút "Games" trong /help)
 GAME_MODULE_FILES = {
     "werewolf",
     "masoi",
 }
 
-# Danh sách tên file module muốn ẩn khỏi menu Trợ giúp & Lệnh
 HIDDEN_HELP = [
     "alive",
     "blacklist_stickers",
@@ -203,7 +200,6 @@ HIDDEN_HELP = [
     "wiki",
 ]
 
-# Đổi tên hiển thị chuẩn (font chữ bình thường) cho các nút trong Trợ giúp & Lệnh
 CUSTOM_MOD_NAMES = {
     "afk": "AFK",
     "antiflood": "Chống Spam",
@@ -217,12 +213,14 @@ CUSTOM_MOD_NAMES = {
     "cust_filters": "Filters",
     "giveaway": "Giveaway",
     "group": "Group",
+    "honor": "Vinh Danh",
     "locks": "Locks",
     "muting": "Mute",
     "notes": "Ghi Chú",
     "purge": "Del",
     "ranking": "Tu Tiên",
     "rules": "Rules",
+    "social_dl": "Tải Media",
     "tagall": "Tag All",
     "warns": "Warns",
     "welcome": "Welcome",
@@ -312,7 +310,6 @@ def start(update: Update, context: CallbackContext):
         return
 
     if chat.type == "private":
-        # Tính năng 2: Chỉ Admin của nhóm mới được dùng /start ở chat riêng
         if not _is_any_group_admin(context.bot, user.id):
             update.effective_message.reply_text("Bạn đã là thành viên nhóm Nơi Lạnh Nhì")
             return
@@ -358,7 +355,6 @@ def start(update: Update, context: CallbackContext):
                 timeout=60,
             )
     else:
-        # Tính năng 3: Bỏ qua hoàn toàn nếu người dùng không phải Admin trong nhóm
         if not is_user_admin(chat, user.id):
             return
 
@@ -373,18 +369,16 @@ def start(update: Update, context: CallbackContext):
 # ==============================================================================
 _GLOBAL_ERR_LOCK = threading.Lock()
 _GLOBAL_ERR_CACHE = {}
-_GLOBAL_ERR_COOLDOWN = 300.0  # Chống spam cùng 1 lỗi trong 5 phút
+_GLOBAL_ERR_COOLDOWN = 300.0
 
 
 def _detect_faulty_module(tb_frames) -> Tuple[str, str]:
-    """Trích xuất tên module thuộc FallenRobot và dòng code gây lỗi từ traceback."""
     module_label = "Hệ thống lõi (FallenRobot)"
     location_label = "Không rõ vị trí"
 
     if not tb_frames:
         return module_label, location_label
 
-    # Ưu tiên frame cuối cùng nằm trong thư mục FallenRobot/modules/
     chosen_frame = None
     for frame in reversed(tb_frames):
         norm_path = (frame.filename or "").replace("\\", "/")
@@ -392,7 +386,6 @@ def _detect_faulty_module(tb_frames) -> Tuple[str, str]:
             chosen_frame = frame
             break
 
-    # Nếu không nằm trong modules/, tìm frame cuối cùng thuộc FallenRobot/
     if chosen_frame is None:
         for frame in reversed(tb_frames):
             norm_path = (frame.filename or "").replace("\\", "/")
@@ -429,7 +422,6 @@ def report_module_error_to_owner(
     chat_info: str = "",
     user_info: str = "",
 ):
-    """Hàm dùng chung để gửi báo lỗi chi tiết về chat riêng của Owner."""
     if not OWNER_ID or not bot:
         return
 
@@ -468,12 +460,10 @@ def report_module_error_to_owner(
 
 
 def error_callback(update: Update, context: CallbackContext):
-    """Bắt toàn bộ ngoại lệ phát sinh trong các module, ghi log và gửi báo lỗi rõ module về Owner."""
     error = context.error
     if error is None:
         return
 
-    # Bỏ qua lỗi mạng tạm thời / timeout để tránh spam
     if isinstance(error, (TimedOut, NetworkError)):
         return
 
@@ -487,7 +477,6 @@ def error_callback(update: Update, context: CallbackContext):
 
     if isinstance(error, BadRequest):
         err_msg_lower = str(error).lower()
-        # Bỏ qua các BadRequest vô hại thường gặp khi tin nhắn/query đã bị xóa trước đó
         if any(
             ign in err_msg_lower
             for ign in (
@@ -762,7 +751,6 @@ def get_help(update: Update, context: CallbackContext):
     if not chat or not user:
         return
 
-    # Tính năng 3: Bỏ qua hoàn toàn nếu người dùng không phải Admin khi gọi /help ở nhóm
     if chat.type != chat.PRIVATE:
         if not is_user_admin(chat, user.id):
             return
@@ -775,7 +763,6 @@ def get_help(update: Update, context: CallbackContext):
             pass
         return
 
-    # Tính năng 2: Chỉ Admin của nhóm mới được dùng /help ở chat riêng
     if not _is_any_group_admin(context.bot, user.id):
         update.effective_message.reply_text("Bạn đã là thành viên nhóm Nơi Lạnh Nhì")
         return
