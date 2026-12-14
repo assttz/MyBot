@@ -1870,7 +1870,7 @@ CHATBOTK_HANDLER = CommandHandler("chatbot", fallen, run_async=True)
 ADD_CHAT_HANDLER = CallbackQueryHandler(fallenadd, pattern=r"add_chat", run_async=True)
 RM_CHAT_HANDLER = CallbackQueryHandler(fallenrm, pattern=r"rm_chat", run_async=True)
 CHATBOT_HANDLER = MessageHandler(
-    (Filters.text | Filters.caption) & ~Filters.update.edited_message,
+    (Filters.text | Filters.caption) & ~Filters.command & ~Filters.update.edited_message,
     chatbot,
     run_async=True,
 )
@@ -1878,7 +1878,7 @@ CHATBOT_HANDLER = MessageHandler(
 dispatcher.add_handler(ADD_CHAT_HANDLER)
 dispatcher.add_handler(CHATBOTK_HANDLER)
 dispatcher.add_handler(RM_CHAT_HANDLER)
-dispatcher.add_handler(CHATBOT_HANDLER)
+dispatcher.add_handler(CHATBOT_HANDLER, group=5)
 
 __handlers__ = [
     ADD_CHAT_HANDLER,
