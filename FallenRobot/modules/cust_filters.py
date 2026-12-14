@@ -275,235 +275,163 @@ def reply_filter(update, context):
             if not filt:
                 continue
 
-            if filt.reply == "there is should be a new reply":
-                buttons = sql.get_buttons(chat.id, filt.keyword)
-                keyb = build_keyboard_parser(context.bot, chat.id, buttons)
-                keyboard = InlineKeyboardMarkup(keyb)
+            buttons = sql.get_buttons(chat.id, filt.keyword)
+            keyb = build_keyboard_parser(context.bot, chat.id, buttons)
+            keyboard = InlineKeyboardMarkup(keyb)
 
-                VALID_WELCOME_FORMATTERS = [
-                    "first",
-                    "last",
-                    "fullname",
-                    "username",
-                    "id",
-                    "chatname",
-                    "mention",
-                ]
-                if filt.reply_text:
-                    if "%%%" in filt.reply_text:
-                        split = filt.reply_text.split("%%%")
-                        if all(split):
-                            text = random.choice(split)
-                        else:
-                            text = filt.reply_text
-                    else:
-                        text = filt.reply_text
-                    if text.startswith("~!") and text.endswith("!~"):
-                        sticker_id = text.replace("~!", "").replace("!~", "")
-                        try:
-                            context.bot.send_sticker(
+            VALID_WELCOME_FORMATTERS = [
+                "first",
+                "last",
+                "fullname",
+                "username",
+                "id",
+                "chatname",
+                "mention",
+            ]
+            raw_reply_text = getattr(filt, "reply_text", None) or ""
+            if raw_reply_text:
+                if "%%%" in raw_reply_text:
+                    split = raw_reply_text.split("%%%")
+                    text = random.choice(split) if all(split) else raw_reply_text
+                else:
+                    text = raw_reply_text
+
+                if text.startswith("~!") and text.endswith("!~"):
+                    sticker_id = text.replace("~!", "").replace("!~", "")
+                    try:
+                        context.bot.send_sticker(
+                            chat.id,
+                            sticker_id,
+                            reply_to_message_id=message.message_id,
+                        )
+                        return
+                    except BadRequest as excp:
+                        if (
+                            excp.message
+                            == "Wrong remote file identifier specified: wrong padding in the string"
+                        ):
+                            context.bot.send_message(
                                 chat.id,
-                                sticker_id,
-                                reply_to_message_id=message.message_id,
+                                "Không thể gửi tin nhắn, ID nhãn dán (sticker) không hợp lệ.",
+                                skip_cleanup=True,
                             )
                             return
-                        except BadRequest as excp:
-                            if (
-                                excp.message
-                                == "Wrong remote file identifier specified: wrong padding in the string"
-                            ):
-                                context.bot.send_message(
-                                    chat.id,
-                                    "Không thể gửi tin nhắn, ID nhãn dán (sticker) không hợp lệ.",
-                                    skip_cleanup=True,
-                                )
-                                return
-                            else:
-                                LOGGER.exception("Error in filters: " + excp.message)
-                                return
-                    valid_format = escape_invalid_curly_brackets(
-                        text, VALID_WELCOME_FORMATTERS
-                    )
-                    if valid_format and message.from_user:
-                        filtext = valid_format.format(
-                            first=escape(message.from_user.first_name),
-                            last=escape(
-                                message.from_user.last_name
-                                or message.from_user.first_name
-                            ),
-                            fullname=" ".join(
-                                [
-                                    escape(message.from_user.first_name),
-                                    escape(message.from_user.last_name),
-                                ]
-                                if message.from_user.last_name
-                                else [escape(message.from_user.first_name)]
-                            ),
-                            username=(
-                                "@" + escape(message.from_user.username)
-                                if message.from_user.username
-                                else mention_html(
-                                    message.from_user.id, message.from_user.first_name
-                                )
-                            ),
-                            mention=mention_html(
-                                message.from_user.id, message.from_user.first_name
-                            ),
-                            chatname=(
-                                escape(message.chat.title)
-                                if message.chat.type != "private"
-                                else escape(message.from_user.first_name)
-                            ),
-                            id=message.from_user.id,
-                        )
-                    else:
-                        filtext = text
-                else:
-                    filtext = ""
-
-                if filt.file_type in (sql.Types.BUTTON_TEXT, sql.Types.TEXT):
-                    try:
-                        context.bot.send_message(
-                            chat.id,
-                            markdown_to_html(filtext),
-                            reply_to_message_id=message.message_id,
-                            parse_mode=ParseMode.HTML,
-                            disable_web_page_preview=True,
-                            reply_markup=keyboard,
-                            skip_cleanup=True,
-                        )
-                    except BadRequest as excp:
-                        error_catch = get_exception(excp, filt, chat)
-                        if error_catch == "noreply":
-                            try:
-                                context.bot.send_message(
-                                    chat.id,
-                                    markdown_to_html(filtext),
-                                    parse_mode=ParseMode.HTML,
-                                    disable_web_page_preview=True,
-                                    reply_markup=keyboard,
-                                    skip_cleanup=True,
-                                )
-                            except BadRequest as excp:
-                                LOGGER.exception("Error in filters: " + excp.message)
-                                send_message(
-                                    update.effective_message,
-                                    get_exception(excp, filt, chat),
-                                )
-                        else:
-                            try:
-                                send_message(
-                                    update.effective_message,
-                                    get_exception(excp, filt, chat),
-                                )
-                            except BadRequest as excp:
-                                LOGGER.exception(
-                                    "Failed to send message: " + excp.message
-                                )
-                elif ENUM_FUNC_MAP[filt.file_type] == dispatcher.bot.send_sticker:
-                    try:
-                        ENUM_FUNC_MAP[filt.file_type](
-                            chat.id,
-                            filt.file_id,
-                            reply_to_message_id=message.message_id,
-                            reply_markup=keyboard,
-                        )
-                    except BadRequest:
-                        send_message(
-                            message,
-                            "Tôi không có quyền gửi nội dung của bộ lọc này.",
-                        )
-                else:
-                    try:
-                        ENUM_FUNC_MAP[filt.file_type](
-                            chat.id,
-                            filt.file_id,
-                            caption=markdown_to_html(filtext),
-                            reply_to_message_id=message.message_id,
-                            parse_mode=ParseMode.HTML,
-                            reply_markup=keyboard,
-                            skip_cleanup=True,
-                        )
-                    except BadRequest:
-                        send_message(
-                            message,
-                            "Tôi không có quyền gửi nội dung của bộ lọc này.",
-                        )
-                break
-            else:
-                if filt.is_sticker:
-                    message.reply_sticker(filt.reply)
-                elif filt.is_document:
-                    message.reply_document(filt.reply, skip_cleanup=True)
-                elif filt.is_image:
-                    message.reply_photo(filt.reply, skip_cleanup=True)
-                elif filt.is_audio:
-                    message.reply_audio(filt.reply)
-                elif filt.is_voice:
-                    message.reply_voice(filt.reply)
-                elif filt.is_video:
-                    message.reply_video(filt.reply, skip_cleanup=True)
-                elif filt.has_markdown:
-                    buttons = sql.get_buttons(chat.id, filt.keyword)
-                    keyb = build_keyboard_parser(context.bot, chat.id, buttons)
-                    keyboard = InlineKeyboardMarkup(keyb)
-
-                    try:
-                        send_message(
-                            update.effective_message,
-                            filt.reply,
-                            parse_mode=ParseMode.MARKDOWN,
-                            disable_web_page_preview=True,
-                            reply_markup=keyboard,
-                            skip_cleanup=True,
-                        )
-                    except BadRequest as excp:
-                        if excp.message == "Unsupported url protocol":
-                            try:
-                                send_message(
-                                    update.effective_message,
-                                    "Đường dẫn (URL) sử dụng giao thức không được hỗ trợ. "
-                                    "Telegram không hỗ trợ nút bấm cho một số giao thức như tg://. Vui lòng thử lại.",
-                                )
-                            except BadRequest as excp:
-                                LOGGER.exception("Error in filters: " + excp.message)
-                        elif excp.message == "Reply message not found":
-                            try:
-                                context.bot.send_message(
-                                    chat.id,
-                                    filt.reply,
-                                    parse_mode=ParseMode.MARKDOWN,
-                                    disable_web_page_preview=True,
-                                    reply_markup=keyboard,
-                                    skip_cleanup=True,
-                                )
-                            except BadRequest as excp:
-                                LOGGER.exception("Error in filters: " + excp.message)
-                        else:
-                            try:
-                                send_message(
-                                    update.effective_message,
-                                    "Không thể gửi tin nhắn này do lỗi định dạng.",
-                                )
-                            except BadRequest as excp:
-                                LOGGER.exception("Error in filters: " + excp.message)
-                            LOGGER.warning(
-                                "Message %s could not be parsed", str(filt.reply)
-                            )
-                            LOGGER.exception(
-                                "Could not parse filter %s in chat %s",
-                                str(filt.keyword),
-                                str(chat.id),
-                            )
-
-                else:
-                    try:
-                        send_message(
-                            update.effective_message, filt.reply, skip_cleanup=True
-                        )
-                    except BadRequest as excp:
                         LOGGER.exception("Error in filters: " + excp.message)
-                break
+                        return
+
+                valid_format = escape_invalid_curly_brackets(
+                    text, VALID_WELCOME_FORMATTERS
+                )
+                if valid_format and message.from_user:
+                    filtext = valid_format.format(
+                        first=escape(message.from_user.first_name),
+                        last=escape(
+                            message.from_user.last_name
+                            or message.from_user.first_name
+                        ),
+                        fullname=" ".join(
+                            [
+                                escape(message.from_user.first_name),
+                                escape(message.from_user.last_name),
+                            ]
+                            if message.from_user.last_name
+                            else [escape(message.from_user.first_name)]
+                        ),
+                        username=(
+                            "@" + escape(message.from_user.username)
+                            if message.from_user.username
+                            else mention_html(
+                                message.from_user.id, message.from_user.first_name
+                            )
+                        ),
+                        mention=mention_html(
+                            message.from_user.id, message.from_user.first_name
+                        ),
+                        chatname=(
+                            escape(message.chat.title)
+                            if message.chat.type != "private"
+                            else escape(message.from_user.first_name)
+                        ),
+                        id=message.from_user.id,
+                    )
+                else:
+                    filtext = text
+            else:
+                filtext = ""
+
+            file_type = getattr(filt, "file_type", sql.Types.TEXT.value)
+            file_id = getattr(filt, "file_id", None)
+            send_func = ENUM_FUNC_MAP.get(file_type, dispatcher.bot.send_message)
+
+            if file_type in (sql.Types.BUTTON_TEXT, sql.Types.TEXT) or not file_id:
+                try:
+                    context.bot.send_message(
+                        chat.id,
+                        markdown_to_html(filtext),
+                        reply_to_message_id=message.message_id,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                        reply_markup=keyboard,
+                        skip_cleanup=True,
+                    )
+                except BadRequest as excp:
+                    error_catch = get_exception(excp, filt, chat)
+                    if error_catch == "noreply":
+                        try:
+                            context.bot.send_message(
+                                chat.id,
+                                markdown_to_html(filtext),
+                                parse_mode=ParseMode.HTML,
+                                disable_web_page_preview=True,
+                                reply_markup=keyboard,
+                                skip_cleanup=True,
+                            )
+                        except BadRequest as excp2:
+                            LOGGER.exception("Error in filters: " + excp2.message)
+                            send_message(
+                                update.effective_message,
+                                get_exception(excp2, filt, chat),
+                            )
+                    else:
+                        try:
+                            send_message(
+                                update.effective_message,
+                                error_catch,
+                            )
+                        except BadRequest as excp2:
+                            LOGGER.exception(
+                                "Failed to send message: " + excp2.message
+                            )
+            elif send_func == dispatcher.bot.send_sticker:
+                try:
+                    send_func(
+                        chat.id,
+                        file_id,
+                        reply_to_message_id=message.message_id,
+                        reply_markup=keyboard,
+                    )
+                except BadRequest:
+                    send_message(
+                        message,
+                        "Tôi không có quyền gửi nội dung của bộ lọc này.",
+                    )
+            else:
+                try:
+                    send_func(
+                        chat.id,
+                        file_id,
+                        caption=markdown_to_html(filtext),
+                        reply_to_message_id=message.message_id,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=keyboard,
+                        skip_cleanup=True,
+                    )
+                except BadRequest:
+                    send_message(
+                        message,
+                        "Tôi không có quyền gửi nội dung của bộ lọc này.",
+                    )
+            break
 
 
 def rmall_filters(update, context):
@@ -577,7 +505,7 @@ def get_exception(excp, filt, chat):
     elif excp.message == "Reply message not found":
         return "noreply"
     else:
-        LOGGER.warning("Message %s could not be parsed", str(filt.reply))
+        LOGGER.warning("Message %s could not be parsed", str(getattr(filt, "reply_text", "")))
         LOGGER.exception(
             "Could not parse filter %s in chat %s", str(filt.keyword), str(chat.id)
         )
