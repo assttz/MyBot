@@ -46,7 +46,6 @@ GITHUB_MODELS_KEY = (
 CLOUDFLARE_API_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
 CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 
-# 4 nguồn API Key mới bổ sung
 ZAI_API_KEY = (
     os.environ.get("ZAI_API_KEY", "").strip()
     or "5fdcac4d0101409eb492cbccd3d39269.jMOtg6jOWhA30SUm"
@@ -57,11 +56,6 @@ KILO_API_KEY = (
 )
 # Kilo tạo ngày 13/12/2026, thời hạn 1 năm -> hết hạn ngày 13/12/2027
 KILO_EXPIRY_DATE = datetime.date(2027, 12, 13)
-
-INPHERIO_API_KEY = (
-    os.environ.get("INPHERIO_API_KEY", "").strip()
-    or "inf_live_38853f7c5d977d9bc4c6664937ed116ba907d02908ad613d"
-)
 
 CODEX_FOSTA_BASE_URL = (
     os.environ.get("CODEX_FOSTA_BASE_URL", "").strip().rstrip("/")
@@ -89,7 +83,6 @@ LANGSEARCH_API_KEY = os.environ.get("LANGSEARCH_API_KEY", "").strip()
 # ==============================================================================
 # CẤU HÌNH XOAY VÒNG MODEL THEO TẦNG & NHÀ CUNG CẤP
 # ==============================================================================
-# Gemini (Trục chính): Ưu tiên xoay giữa 3.5-flash-lite & 3.1-flash-lite, hết token sang gemma-4-31b & 2.5-flash-lite
 GEMINI_FAST_PRIMARY = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite-preview",
@@ -104,7 +97,6 @@ GEMINI_HEAVY_MODELS = [
     "gemini-3.6-flash",
 ]
 
-# Groq
 GROQ_MEDIUM_MODELS = [
     "openai/gpt-oss-20b",
     "llama-3.1-8b-instant",
@@ -116,51 +108,42 @@ GROQ_HEAVY_MODELS = [
     "openai/gpt-oss-20b",
 ]
 
-# OpenRouter
 OPENROUTER_MEDIUM_MODELS = [
-    "meta/muse-ember-1.1:free",
-    "google/gemma-4-26b-a4b-it:free",
-    "google/gemma-4-31b-it:free",
     "openrouter/free",
+    "google/gemma-4-26b-a4b-it:free",
+    "meta/muse-ember-1.1:free",
 ]
 OPENROUTER_HEAVY_MODELS = [
-    "google/gemma-4-31b-it:free",
-    "meta/muse-ember-1.1:free",
-    "google/gemma-4-26b-a4b-it:free",
     "openrouter/free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
 ]
 
-# GitHub Models
 GITHUB_MEDIUM_MODELS = [
+    "openai/gpt-4.1-mini",
     "openai/gpt-4o-mini",
 ]
 GITHUB_HEAVY_MODELS = [
+    "openai/gpt-4.1",
     "openai/gpt-4o",
-    "deepseek/DeepSeek-R1",
 ]
 
-# Cloudflare Workers AI
 CLOUDFLARE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
-# Z.AI (Zhipu GLM)
+# Z.AI: ưu tiên các mã model GLM mới được cấp quyền
 ZAI_MODELS = [
-    "glm-4.5-flash",
-    "glm-4-flash",
+    "glm-4.7-flash",
+    "glm-4.7",
+    "glm-4.6",
+    "glm-4-air",
 ]
 
-# Kilo Gateway
+# Kilo Gateway: chỉ sử dụng các endpoint miễn phí (:free)
 KILO_MODELS = [
-    "google/gemini-2.5-flash-lite",
-    "meta-llama/llama-3.3-70b-instruct",
-    "kilo/auto",
-]
-
-# Inpherio
-INPHERIO_MODELS = [
-    "qwen3.5:0.8b",
-    "qwen2.5:0.5b",
-    "qwen3:0.6b",
-    "llama3.2:1b",
+    "stepfun/step-3.5-flash:free",
+    "arcee-ai/trinity-large-preview:free",
+    "minimax/minimax-m2.5:free",
+    "z-ai/glm-4.5-air:free",
 ]
 
 # Codex Fosta
@@ -170,7 +153,6 @@ CODEX_FOSTA_MODELS = [
 
 BOT_REPLY_PREFIX = "[From Thư]"
 
-# System Prompt tự nhiên, mượt mà, đời thường & tối ưu hiển thị điện thoại
 SYSTEM_PROMPT = (
     "Bạn là Thư — một thành viên thân thiết, hiểu chuyện và có gu nói chuyện duyên dáng trong nhóm Telegram. "
     "Hãy trả lời như một người bạn thật đang nhắn tin trên điện thoại: tự nhiên, mượt mà, có nhịp điệu, tuyệt đối không sượng hay khuôn mẫu.\n"
@@ -202,7 +184,6 @@ MAX_TRACKED_CHATS = 300
 CHAT_HISTORIES: "OrderedDict[int, dict]" = OrderedDict()
 HISTORY_LOCK = threading.RLock()
 
-# Chống spam gọi AI
 _AI_RATE_LOCK = threading.Lock()
 AI_USER_LAST_CALL: Dict[Tuple[int, int], float] = {}
 AI_CHAT_CALL_TIMESTAMPS: Dict[int, Deque[float]] = {}
@@ -210,21 +191,18 @@ AI_USER_COOLDOWN_SEC = 5.0
 AI_CHAT_MAX_PER_MIN = 15
 MAX_AI_USER_CACHE = 5000
 
-# Bộ đếm xoay vòng toàn cục
 TURN_LOCK = threading.Lock()
-ROTATION_STEP_INDEX = 0       # Bước chẵn -> Gemini; Bước lẻ -> xoay vòng sang các API phụ
-SECONDARY_PROVIDER_INDEX = 0  # Con trỏ xoay đều qua các API phụ
-MAIN_CYCLE_COUNT = 0          # Đếm số vòng lặp qua hết danh sách API phụ (10 vòng mới gọi sang1, sang2 1 lần)
+ROTATION_STEP_INDEX = 0
+SECONDARY_PROVIDER_INDEX = 0
+MAIN_CYCLE_COUNT = 0
 GEMINI_LITE_INDEX = 0
 SEARCH_PROVIDER_INDEX = 0
 
-# Chống spam thông báo lỗi API về Owner (mỗi loại lỗi báo tối đa 1 lần / 15 phút)
 _ERROR_REPORT_LOCK = threading.Lock()
 LAST_API_ERROR_REPORT: Dict[str, float] = {}
 ERROR_REPORT_COOLDOWN = 900.0
 _KILO_EXPIRY_WARNED_DATE: Optional[datetime.date] = None
 
-# HTTP Session dùng chung để tối ưu tốc độ kết nối
 _HTTP_SESSION = requests.Session()
 _HTTP_ADAPTER = HTTPAdapter(pool_connections=14, pool_maxsize=28, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
@@ -234,7 +212,6 @@ _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 # CẢNH BÁO LỖI & NHẮC HẾT HẠN API KEY VỀ CHAT RIÊNG VỚI OWNER
 # ==============================================================================
 def _report_api_error_to_owner(bot, provider_name: str, detail: str):
-    """Gửi thông báo lỗi API key về PM của Owner, ghi rõ thuộc module Chatbot."""
     if not OWNER_ID or not bot:
         return
 
@@ -266,7 +243,6 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
 
 
 def _check_kilo_key_expiry_reminder(bot):
-    """Nhắc nhở Owner khi API key Kilo sắp hết hạn (sau 1 năm tính từ 13/12/2026 -> 13/12/2027)."""
     global _KILO_EXPIRY_WARNED_DATE
     if not KILO_API_KEY or not OWNER_ID or not bot:
         return
@@ -318,7 +294,6 @@ _SEARCH_TRIGGER_KEYWORDS = (
 
 
 def _needs_web_search(user_text: str) -> bool:
-    """Phán đoán nhanh câu hỏi/yêu cầu có cần tra cứu thông tin từ Internet hay không."""
     clean = (user_text or "").strip().lower()
     if len(clean) < 6:
         return False
@@ -337,7 +312,6 @@ def _needs_web_search(user_text: str) -> bool:
 
 
 def _build_search_query(user_text: str) -> str:
-    """Làm sạch câu hỏi thành truy vấn tìm kiếm gọn gàng."""
     q = re.sub(r"@\w+", "", user_text or "")
     q = re.sub(r"\bthư\b", "", q, flags=re.IGNORECASE)
     q = re.sub(r"\s+", " ", q).strip(" ,.?!;:-")
@@ -472,7 +446,6 @@ def _search_langsearch(query: str) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
-    """Xoay vòng 4 API tìm kiếm (Tavily, Exa AI, SerpAPI, LangSearch) khi cần thông tin mới."""
     global SEARCH_PROVIDER_INDEX
     if not _needs_web_search(user_text):
         return None
@@ -681,7 +654,6 @@ def _append_history(chat_id: int, role: str, content: str):
 # CÁC HÀM GỌI NHÀ CUNG CẤP AI (GEMINI CHÍNH + CÁC API PHỤ XOAY VÒNG XEN KẼ)
 # ==============================================================================
 def _is_complex_request(user_text: str, has_search_ctx: bool) -> bool:
-    """Phân loại câu hỏi/yêu cầu dài hoặc phức tạp để ưu tiên các model mạnh."""
     clean = (user_text or "").strip()
     if len(clean) >= 130 or has_search_ctx:
         return True
@@ -766,6 +738,7 @@ def _call_openai_compatible(
     system_prompt: str,
     extra_headers: Optional[dict] = None,
     report_errors: bool = True,
+    timeout: int = 20,
 ) -> Optional[str]:
     if not api_key:
         return None
@@ -788,27 +761,33 @@ def _call_openai_compatible(
             "max_tokens": 700,
         }
         try:
-            resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=18)
+            resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=timeout)
             if resp.status_code != 200:
                 last_err = f"{model_name} -> HTTP {resp.status_code}: {resp.text[:140]}"
                 LOGGER.warning(
                     f"{provider_label} ({model_name}) lỗi {resp.status_code}: {resp.text[:180]}"
                 )
                 continue
-            if not resp.text or not resp.text.strip():
-                last_err = f"{model_name} -> HTTP 200 nhưng body rỗng (empty response)"
-                LOGGER.warning(f"{provider_label} ({model_name}) trả về body rỗng.")
+            body_txt = (resp.text or "").strip()
+            if not body_txt:
+                last_err = f"{model_name} -> HTTP 200 nhưng body rỗng"
                 continue
             try:
                 data = resp.json()
             except ValueError:
-                last_err = f"{model_name} -> Dữ liệu không phải JSON: {resp.text[:120]}"
-                LOGGER.warning(f"{provider_label} ({model_name}) trả về non-JSON: {resp.text[:150]}")
+                last_err = f"{model_name} -> Phản hồi không hợp lệ (non-JSON): {body_txt[:80]}"
+                LOGGER.warning(f"{provider_label} ({model_name}) trả về non-JSON: {body_txt[:120]}")
+                continue
+
+            if not isinstance(data, dict):
+                last_err = f"{model_name} -> Định dạng phản hồi không hợp lệ"
                 continue
 
             choices = data.get("choices", [])
             if not choices:
-                last_err = f"{model_name} -> Thiếu trường choices trong phản hồi"
+                err_obj = data.get("error") or {}
+                err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                last_err = f"{model_name} -> {err_msg or 'Thiếu choices trong phản hồi'}"
                 continue
             text = (choices[0].get("message", {}).get("content") or "").strip()
             if text:
@@ -897,15 +876,27 @@ def _call_cloudflare(
 
 
 def _call_zai(bot, history: List[dict], system_prompt: str, _is_heavy: bool) -> Optional[str]:
-    return _call_openai_compatible(
-        bot=bot,
-        provider_label="Z.AI API",
-        url="https://api.z.ai/api/paas/v4/chat/completions",
-        api_key=ZAI_API_KEY,
-        models=ZAI_MODELS,
-        history=history,
-        system_prompt=system_prompt,
-    )
+    if not ZAI_API_KEY:
+        return None
+    endpoints = [
+        "https://api.z.ai/api/paas/v4/chat/completions",
+        "https://api.z.ai/api/coding/paas/v4/chat/completions",
+    ]
+    for idx, ep in enumerate(endpoints):
+        is_last = idx == len(endpoints) - 1
+        res = _call_openai_compatible(
+            bot=bot,
+            provider_label="Z.AI API",
+            url=ep,
+            api_key=ZAI_API_KEY,
+            models=ZAI_MODELS,
+            history=history,
+            system_prompt=system_prompt,
+            report_errors=is_last,
+        )
+        if res:
+            return res
+    return None
 
 
 def _call_kilo(bot, history: List[dict], system_prompt: str, _is_heavy: bool) -> Optional[str]:
@@ -921,33 +912,6 @@ def _call_kilo(bot, history: List[dict], system_prompt: str, _is_heavy: bool) ->
     )
 
 
-def _call_inpherio(
-    bot, history: List[dict], system_prompt: str, _is_heavy: bool
-) -> Optional[str]:
-    if not INPHERIO_API_KEY:
-        return None
-
-    endpoints = [
-        "https://api.inpherio.com/v1/chat/completions",
-        "https://inpherio.com/api/v1/chat/completions",
-    ]
-    for idx, ep in enumerate(endpoints):
-        is_last = idx == len(endpoints) - 1
-        res = _call_openai_compatible(
-            bot=bot,
-            provider_label="Inpherio API",
-            url=ep,
-            api_key=INPHERIO_API_KEY,
-            models=INPHERIO_MODELS,
-            history=history,
-            system_prompt=system_prompt,
-            report_errors=is_last,
-        )
-        if res:
-            return res
-    return None
-
-
 def _call_codex_fosta_tanh(
     bot, history: List[dict], system_prompt: str, _is_heavy: bool
 ) -> Optional[str]:
@@ -959,6 +923,7 @@ def _call_codex_fosta_tanh(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
+        timeout=35,
     )
 
 
@@ -973,6 +938,7 @@ def _call_codex_fosta_sang1(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
+        timeout=35,
     )
 
 
@@ -987,17 +953,16 @@ def _call_codex_fosta_sang2(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
+        timeout=35,
     )
 
 
 def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
     """
-    Xây dựng thứ tự xoay vòng với Gemini làm chính:
+    Xoay vòng xen kẽ với Gemini làm trục chính:
     - Bước chẵn (0, 2, 4, ...): Bắt đầu bằng Gemini -> các API phụ xoay vòng -> quay lại Gemini.
     - Bước lẻ (1, 3, 5, ...): Bắt đầu bằng API phụ tiếp theo -> Gemini -> các API phụ còn lại.
-    - 2 key codex_sang1 & codex_sang2 không nằm trong vòng lặp thường xuyên;
-      mỗi 10 vòng lặp qua danh sách API phụ, mỗi key này chỉ được chèn 1 lần duy nhất
-      (vòng thứ 5 chèn sang1, vòng thứ 10 chèn sang2).
+    - 2 key codex_sang1 & codex_sang2 chỉ chèn 1 lần mỗi 10 vòng lặp (vòng 5 và vòng 10).
     """
     global ROTATION_STEP_INDEX, SECONDARY_PROVIDER_INDEX, MAIN_CYCLE_COUNT
 
@@ -1008,7 +973,6 @@ def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
         ("cloudflare", _call_cloudflare),
         ("zai", _call_zai),
         ("kilo", _call_kilo),
-        ("inpherio", _call_inpherio),
         ("codex_tanh", _call_codex_fosta_tanh),
     ]
     n_sec = len(regular_secondaries)
@@ -1020,7 +984,6 @@ def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
         sec_idx = SECONDARY_PROVIDER_INDEX % n_sec
         special_sang_provider: Optional[Tuple[str, Callable]] = None
 
-        # Mỗi lượt chọn API phụ (step lẻ), tiến con trỏ vòng xoay chính
         if step % 2 == 1:
             SECONDARY_PROVIDER_INDEX += 1
             if SECONDARY_PROVIDER_INDEX % n_sec == 0:
@@ -1036,10 +999,8 @@ def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
         rotated_secondaries = [special_sang_provider] + rotated_secondaries
 
     if step % 2 == 0:
-        # Lượt ưu tiên Gemini chính -> API phụ -> dự phòng các nguồn còn lại
         return [("gemini", _call_gemini)] + rotated_secondaries
     else:
-        # Lượt xen kẽ sang API phụ -> quay về Gemini chính -> dự phòng các nguồn còn lại
         first_sec = rotated_secondaries[0]
         rest_sec = rotated_secondaries[1:]
         return [first_sec, ("gemini", _call_gemini)] + rest_sec
@@ -1066,7 +1027,6 @@ def _generate_ai_reply(
     _append_history(chat_id, "user", formatted_user_msg)
     history = _get_history(chat_id)
 
-    # 1. Phán đoán và tìm kiếm Internet mới nhất nếu câu hỏi cần dữ liệu
     search_context = _perform_rotated_web_search(bot, user_text)
     is_heavy = _is_complex_request(user_text, bool(search_context))
 
@@ -1077,7 +1037,6 @@ def _generate_ai_reply(
             f"\n\n[DỮ LIỆU TÌM KIẾM MỚI NHẤT]:\n{search_context}"
         )
 
-    # 2. Xoay vòng xen kẽ Gemini làm trục chính qua toàn bộ nhà cung cấp
     ordered_providers = _build_interleaved_provider_chain()
 
     for _, call_fn in ordered_providers:
