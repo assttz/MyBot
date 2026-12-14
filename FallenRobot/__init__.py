@@ -208,7 +208,7 @@ WOLVES = list(WOLVES)
 DEMONS = list(DEMONS)
 TIGERS = list(TIGERS)
 
-# Nạp HandlerCommands ở cuối để đảm bảo toàn bộ biến cấu hình phía trên đã sẵn sàng
+# Ép toàn bộ CommandHandler / MessageHandler / RegexHandler của telegram.ext dùng Custom*Handler
 from FallenRobot.modules.helper_funcs.handlers import (
     CustomCommandHandler,
     CustomMessageHandler,
