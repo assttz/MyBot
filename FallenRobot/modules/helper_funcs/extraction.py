@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from telegram import Message, MessageEntity
 from telegram.error import BadRequest
@@ -7,12 +7,19 @@ from FallenRobot import LOGGER
 from FallenRobot.modules.users import get_user_id
 
 
-def id_from_reply(message):
+def id_from_reply(message: Message) -> Tuple[Optional[int], Optional[str]]:
     prev_message = message.reply_to_message
     if not prev_message:
         return None, None
-    user_id = prev_message.from_user.id
-    res = message.text.split(None, 1)
+    if prev_message.from_user:
+        user_id = prev_message.from_user.id
+    elif prev_message.sender_chat:
+        user_id = prev_message.sender_chat.id
+    else:
+        return None, None
+
+    raw_text = message.text or message.caption or ""
+    res = raw_text.split(None, 1)
     if len(res) < 2:
         return user_id, ""
     return user_id, res[1]
@@ -24,44 +31,40 @@ def extract_user(message: Message, args: List[str]) -> Optional[int]:
 
 def extract_user_and_text(
     message: Message, args: List[str]
-) -> (Optional[int], Optional[str]):
+) -> Tuple[Optional[int], Optional[str]]:
     prev_message = message.reply_to_message
-    split_text = message.text.split(None, 1)
+    raw_text = message.text or message.caption or ""
+    split_text = raw_text.split(None, 1)
 
     if len(split_text) < 2:
-        return id_from_reply(message)  # only option possible
+        return id_from_reply(message)
 
     text_to_parse = split_text[1]
-
     text = ""
+    user_id = None
 
     entities = list(message.parse_entities([MessageEntity.TEXT_MENTION]))
     ent = entities[0] if entities else None
-    # if entity offset matches (command end/text start) then all good
-    if entities and ent and ent.offset == len(message.text) - len(text_to_parse):
-        ent = entities[0]
+    if entities and ent and ent.offset == len(raw_text) - len(text_to_parse):
         user_id = ent.user.id
-        text = message.text[ent.offset + ent.length :]
+        text = raw_text[ent.offset + ent.length :].strip()
 
-    elif len(args) >= 1 and args[0][0] == "@":
+    elif len(args) >= 1 and args[0].startswith("@"):
         user = args[0]
         user_id = get_user_id(user)
         if not user_id:
             message.reply_text(
-                "No idea who this user is. You'll be able to interact with them if "
-                "you reply to that person's message instead, or forward one of that user's messages."
+                "Tôi chưa có dữ liệu về @username này. Hãy reply trực tiếp tin nhắn của họ hoặc dùng ID số Telegram."
             )
             return None, None
 
-        else:
-            user_id = user_id
-            res = message.text.split(None, 2)
-            if len(res) >= 3:
-                text = res[2]
+        res = raw_text.split(None, 2)
+        if len(res) >= 3:
+            text = res[2]
 
-    elif len(args) >= 1 and args[0].isdigit():
+    elif len(args) >= 1 and args[0].lstrip("-").isdigit():
         user_id = int(args[0])
-        res = message.text.split(None, 2)
+        res = raw_text.split(None, 2)
         if len(res) >= 3:
             text = res[2]
 
@@ -69,6 +72,9 @@ def extract_user_and_text(
         user_id, text = id_from_reply(message)
 
     else:
+        return None, None
+
+    if user_id is None:
         return None, None
 
     try:
@@ -76,94 +82,28 @@ def extract_user_and_text(
     except BadRequest as excp:
         if excp.message in ("User_id_invalid", "Chat not found"):
             message.reply_text(
-                "I don't seem to have interacted with this user before - please forward a message from "
-                "them to give me control! (like a voodoo doll, I need a piece of them to be able "
-                "to execute certain commands...)"
+                "Không tìm thấy người dùng này hoặc tôi chưa từng tương tác với họ."
             )
         else:
             LOGGER.exception("Exception %s on user %s", excp.message, user_id)
-
         return None, None
 
     return user_id, text
 
 
-def extract_text(message) -> str:
+def extract_text(message: Message) -> str:
     return (
         message.text
         or message.caption
-        or (message.sticker.emoji if message.sticker else None)
+        or (message.sticker.emoji if message.sticker else "")
+        or ""
     )
 
 
 def extract_unt_fedban(
     message: Message, args: List[str]
-) -> (Optional[int], Optional[str]):
-    prev_message = message.reply_to_message
-    split_text = message.text.split(None, 1)
-
-    if len(split_text) < 2:
-        return id_from_reply(message)  # only option possible
-
-    text_to_parse = split_text[1]
-
-    text = ""
-
-    entities = list(message.parse_entities([MessageEntity.TEXT_MENTION]))
-    ent = entities[0] if entities else None
-    # if entity offset matches (command end/text start) then all good
-    if entities and ent and ent.offset == len(message.text) - len(text_to_parse):
-        ent = entities[0]
-        user_id = ent.user.id
-        text = message.text[ent.offset + ent.length :]
-
-    elif len(args) >= 1 and args[0][0] == "@":
-        user = args[0]
-        user_id = get_user_id(user)
-        if not user_id and not isinstance(user_id, int):
-            message.reply_text(
-                "I don't have that user in my db.  "
-                "You'll be able to interact with them if you reply to that person's message instead, or forward one of that user's messages."
-            )
-            return None, None
-
-        else:
-            user_id = user_id
-            res = message.text.split(None, 2)
-            if len(res) >= 3:
-                text = res[2]
-
-    elif len(args) >= 1 and args[0].isdigit():
-        user_id = int(args[0])
-        res = message.text.split(None, 2)
-        if len(res) >= 3:
-            text = res[2]
-
-    elif prev_message:
-        user_id, text = id_from_reply(message)
-
-    else:
-        return None, None
-
-    try:
-        message.bot.get_chat(user_id)
-    except BadRequest as excp:
-        if excp.message in ("User_id_invalid", "Chat not found") and not isinstance(
-            user_id, int
-        ):
-            message.reply_text(
-                "I don't seem to have interacted with this user before "
-                "please forward a message from them to give me control! "
-                "(like a voodoo doll, I need a piece of them to be able to execute certain commands...)"
-            )
-            return None, None
-        elif excp.message != "Chat not found":
-            LOGGER.exception("Exception %s on user %s", excp.message, user_id)
-            return None, None
-        elif not isinstance(user_id, int):
-            return None, None
-
-    return user_id, text
+) -> Tuple[Optional[int], Optional[str]]:
+    return extract_user_and_text(message, args)
 
 
 def extract_user_fban(message: Message, args: List[str]) -> Optional[int]:
