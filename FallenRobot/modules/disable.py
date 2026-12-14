@@ -11,13 +11,18 @@ from telegram.ext import (
 )
 from telegram.utils.helpers import escape_markdown
 
-from FallenRobot import dispatcher
-from FallenRobot.modules.helper_funcs.handlers import CMD_STARTERS, SpamChecker
+from FallenRobot import DEV_USERS, DRAGONS, OWNER_ID, dispatcher
+from FallenRobot.modules.helper_funcs.handlers import (
+    CMD_STARTERS,
+    CustomCommandHandler,
+    SpamChecker,
+    _is_globally_blocked,
+    match_custom_filter,
+)
 from FallenRobot.modules.helper_funcs.misc import is_module_loaded
 
 FILENAME = __name__.rsplit(".", 1)[-1]
 
-# If module is due to be loaded, then setup all the magical handlers
 if is_module_loaded(FILENAME):
     from FallenRobot.modules.helper_funcs.chat_status import (
         connection_status,
@@ -30,61 +35,74 @@ if is_module_loaded(FILENAME):
     DISABLE_OTHER = []
     ADMIN_CMDS = []
 
-    class DisableAbleCommandHandler(CommandHandler):
+    class DisableAbleCommandHandler(CustomCommandHandler):
         def __init__(self, command, callback, admin_ok=False, **kwargs):
-            super().__init__(command, callback, **kwargs)
+            super().__init__(command, callback, admin_ok=admin_ok, **kwargs)
             self.admin_ok = admin_ok
             if isinstance(command, str):
-                DISABLE_CMDS.append(command)
+                DISABLE_CMDS.append(command.lower())
                 if admin_ok:
-                    ADMIN_CMDS.append(command)
+                    ADMIN_CMDS.append(command.lower())
             else:
-                DISABLE_CMDS.extend(command)
+                DISABLE_CMDS.extend(c.lower() for c in command)
                 if admin_ok:
-                    ADMIN_CMDS.extend(command)
+                    ADMIN_CMDS.extend(c.lower() for c in command)
 
         def check_update(self, update):
-            if isinstance(update, Update) and update.effective_message:
-                message = update.effective_message
+            if not isinstance(update, Update) or not update.effective_message:
+                return None
 
-                if message.text and len(message.text) > 1:
-                    fst_word = message.text.split(None, 1)[0]
-                    if len(fst_word) > 1 and any(
-                        fst_word.startswith(start) for start in CMD_STARTERS
-                    ):
-                        args = message.text.split()[1:]
-                        command = fst_word[1:].split("@")
-                        command.append(message.bot.username)
+            if not self._allow_edit and update.edited_message:
+                return None
 
-                        if not (
-                            command[0].lower() in self.command
-                            and command[1].lower() == message.bot.username.lower()
-                        ):
-                            return None
-                        chat = update.effective_chat
-                        user = update.effective_user
-                        if user.id == 1087968824:
-                            user_id = chat.id
-                        else:
-                            user_id = user.id
-                        if SpamChecker.check_user(user_id):
-                            return None
-                        filter_result = self.filters(update)
-                        if filter_result:
-                            # disabled, admincmd, user admin
-                            if sql.is_command_disabled(chat.id, command[0].lower()):
-                                # check if command was disabled
-                                is_disabled = command[
-                                    0
-                                ] in ADMIN_CMDS and is_user_admin(chat, user.id)
-                                if not is_disabled:
-                                    return None
-                                else:
-                                    return args, filter_result
+            if _is_globally_blocked(update):
+                return None
 
-                            return args, filter_result
-                        else:
-                            return False
+            message = update.effective_message
+            if not message.text or len(message.text) < 2:
+                return None
+
+            fst_word = message.text.split(None, 1)[0]
+            if len(fst_word) < 2 or not any(
+                fst_word.startswith(start) for start in CMD_STARTERS
+            ):
+                return None
+
+            args = message.text.split()[1:]
+            command_parts = fst_word[1:].split("@")
+            cmd_name = command_parts[0].lower()
+            target_bot = (
+                command_parts[1].lower()
+                if len(command_parts) > 1 and command_parts[1]
+                else (message.bot.username or "").lower()
+            )
+            bot_uname = (message.bot.username or "").lower()
+
+            if cmd_name not in self.command:
+                return None
+            if bot_uname and target_bot != bot_uname:
+                return None
+
+            if not match_custom_filter(self._custom_filters, update):
+                return None
+
+            chat = update.effective_chat
+            user = update.effective_user
+            user_id = chat.id if (user and user.id == 1087968824 and chat) else (user.id if user else None)
+
+            if SpamChecker.check_user(user_id):
+                return None
+
+            if chat and sql.is_command_disabled(chat.id, cmd_name):
+                privileged = {int(x) for x in ([OWNER_ID] + list(DRAGONS or []) + list(DEV_USERS or [])) if x}
+                is_priv = bool(user and (user.id in privileged or user.id == 1087968824))
+                can_bypass = cmd_name in ADMIN_CMDS and (
+                    is_priv or (user and is_user_admin(chat, user.id))
+                )
+                if not can_bypass:
+                    return None
+
+            return args, True
 
     class DisableAbleMessageHandler(MessageHandler):
         def __init__(self, filters, callback, friendly, **kwargs):
@@ -103,14 +121,13 @@ if is_module_loaded(FILENAME):
 
             try:
                 args = message.text.split()[1:]
-            except:
+            except Exception:
                 args = []
 
             if super().check_update(update):
-                if sql.is_command_disabled(chat.id, self.friendly):
-                    return False
-                else:
-                    return args, filter_result
+                if chat and sql.is_command_disabled(chat.id, self.friendly):
+                    return None
+                return args, filter_result
 
     class DisableAbleRegexHandler(RegexHandler):
         def __init__(self, pattern, callback, friendly="", filters=None, **kwargs):
@@ -121,10 +138,9 @@ if is_module_loaded(FILENAME):
         def check_update(self, update):
             chat = update.effective_chat
             if super().check_update(update):
-                if sql.is_command_disabled(chat.id, self.friendly):
-                    return False
-                else:
-                    return True
+                if chat and sql.is_command_disabled(chat.id, self.friendly):
+                    return None
+                return True
 
     @connection_status
     @user_admin
@@ -136,7 +152,7 @@ if is_module_loaded(FILENAME):
             if disable_cmd.startswith(CMD_STARTERS):
                 disable_cmd = disable_cmd[1:]
 
-            if disable_cmd in set(DISABLE_CMDS + DISABLE_OTHER):
+            if disable_cmd.lower() in set(DISABLE_CMDS + DISABLE_OTHER):
                 sql.disable_command(chat.id, str(disable_cmd).lower())
                 update.effective_message.reply_text(
                     f"Đã vô hiệu hóa lệnh `{disable_cmd}` trong nhóm.",
@@ -144,7 +160,6 @@ if is_module_loaded(FILENAME):
                 )
             else:
                 update.effective_message.reply_text("Lệnh này không thể vô hiệu hóa.")
-
         else:
             update.effective_message.reply_text("Vui lòng nhập tên lệnh bạn muốn vô hiệu hóa.")
 
@@ -154,17 +169,17 @@ if is_module_loaded(FILENAME):
         args = context.args
         chat = update.effective_chat
         if len(args) >= 1:
-            disable_module = "FallenRobot.modules." + args[0].rsplit(".", 1)[0]
+            disable_module_name = "FallenRobot.modules." + args[0].rsplit(".", 1)[0]
 
             try:
-                module = importlib.import_module(disable_module)
-            except:
+                module = importlib.import_module(disable_module_name)
+            except Exception:
                 update.effective_message.reply_text("Module này không tồn tại!")
                 return
 
             try:
                 command_list = module.__command_list__
-            except:
+            except Exception:
                 update.effective_message.reply_text(
                     "Module này không có danh sách lệnh hỗ trợ vô hiệu hóa!"
                 )
@@ -177,7 +192,7 @@ if is_module_loaded(FILENAME):
                 if disable_cmd.startswith(CMD_STARTERS):
                     disable_cmd = disable_cmd[1:]
 
-                if disable_cmd in set(DISABLE_CMDS + DISABLE_OTHER):
+                if disable_cmd.lower() in set(DISABLE_CMDS + DISABLE_OTHER):
                     sql.disable_command(chat.id, str(disable_cmd).lower())
                     disabled_cmds.append(disable_cmd)
                 else:
@@ -196,7 +211,6 @@ if is_module_loaded(FILENAME):
                     f"Các lệnh `{failed_disabled_cmds_string}` không thể vô hiệu hóa.",
                     parse_mode=ParseMode.MARKDOWN,
                 )
-
         else:
             update.effective_message.reply_text("Vui lòng nhập tên module bạn muốn vô hiệu hóa.")
 
@@ -210,14 +224,13 @@ if is_module_loaded(FILENAME):
             if enable_cmd.startswith(CMD_STARTERS):
                 enable_cmd = enable_cmd[1:]
 
-            if sql.enable_command(chat.id, enable_cmd):
+            if sql.enable_command(chat.id, enable_cmd.lower()):
                 update.effective_message.reply_text(
                     f"Đã kích hoạt lại lệnh `{enable_cmd}`.",
                     parse_mode=ParseMode.MARKDOWN,
                 )
             else:
                 update.effective_message.reply_text("Lệnh này hiện không bị vô hiệu hóa.")
-
         else:
             update.effective_message.reply_text("Vui lòng nhập tên lệnh bạn muốn kích hoạt lại.")
 
@@ -228,17 +241,17 @@ if is_module_loaded(FILENAME):
         chat = update.effective_chat
 
         if len(args) >= 1:
-            enable_module = "FallenRobot.modules." + args[0].rsplit(".", 1)[0]
+            enable_module_name = "FallenRobot.modules." + args[0].rsplit(".", 1)[0]
 
             try:
-                module = importlib.import_module(enable_module)
-            except:
+                module = importlib.import_module(enable_module_name)
+            except Exception:
                 update.effective_message.reply_text("Module này không tồn tại!")
                 return
 
             try:
                 command_list = module.__command_list__
-            except:
+            except Exception:
                 update.effective_message.reply_text(
                     "Module này không có danh sách lệnh!"
                 )
@@ -251,7 +264,7 @@ if is_module_loaded(FILENAME):
                 if enable_cmd.startswith(CMD_STARTERS):
                     enable_cmd = enable_cmd[1:]
 
-                if sql.enable_command(chat.id, enable_cmd):
+                if sql.enable_command(chat.id, enable_cmd.lower()):
                     enabled_cmds.append(enable_cmd)
                 else:
                     failed_enabled_cmds.append(enable_cmd)
@@ -269,7 +282,6 @@ if is_module_loaded(FILENAME):
                     f"Các lệnh `{failed_enabled_cmds_string}` vốn chưa bị vô hiệu hóa.",
                     parse_mode=ParseMode.MARKDOWN,
                 )
-
         else:
             update.effective_message.reply_text("Vui lòng nhập tên module bạn muốn kích hoạt lại.")
 
@@ -287,7 +299,6 @@ if is_module_loaded(FILENAME):
         else:
             update.effective_message.reply_text("Hiện không có lệnh nào có thể vô hiệu hóa.")
 
-    # do not async
     def build_curr_disabled(chat_id: Union[str, int]) -> str:
         disabled = sql.get_all_disabled(chat_id)
         if not disabled:
@@ -346,6 +357,6 @@ if is_module_loaded(FILENAME):
     __mod_name__ = "Disable"
 
 else:
-    DisableAbleCommandHandler = CommandHandler
+    DisableAbleCommandHandler = CustomCommandHandler
     DisableAbleRegexHandler = RegexHandler
     DisableAbleMessageHandler = MessageHandler
