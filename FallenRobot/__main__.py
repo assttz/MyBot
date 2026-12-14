@@ -26,7 +26,6 @@ from telegram.error import (
 from telegram.ext import (
     CallbackContext,
     CallbackQueryHandler,
-    CommandHandler,
     Filters,
     MessageHandler,
 )
@@ -47,6 +46,7 @@ from FallenRobot import (
 )
 from FallenRobot.modules import ALL_MODULES
 from FallenRobot.modules.helper_funcs.chat_status import is_user_admin
+from FallenRobot.modules.helper_funcs.handlers import CustomCommandHandler
 from FallenRobot.modules.helper_funcs.misc import EqInlineKeyboardButton, paginate_modules
 
 
@@ -75,6 +75,27 @@ def get_readable_time(seconds: int) -> str:
     return ping_time
 
 
+def _check_group_admin_live(chat, user_id: int) -> bool:
+    """Kiểm tra Admin/Creator trực tiếp qua Telegram API (không bị miss khi ADMIN_CACHE chưa nạp)."""
+    try:
+        uid_int = int(user_id)
+    except Exception:
+        return False
+
+    privileged = {int(x) for x in ([OWNER_ID] + list(DRAGONS or []) + list(DEV_USERS or [])) if x}
+    if uid_int in privileged or uid_int == 1087968824:
+        return True
+
+    try:
+        member = chat.get_member(uid_int)
+        if member and member.status in ("administrator", "creator"):
+            return True
+    except Exception:
+        pass
+
+    return is_user_admin(chat, uid_int)
+
+
 def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
     """Kiểm tra user_id có quyền dùng /start & /help ở PM không."""
     try:
@@ -100,7 +121,7 @@ def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
             if cid >= 0:
                 continue
             chat_obj = bot.get_chat(cid)
-            if is_user_admin(chat_obj, uid_int):
+            if _check_group_admin_live(chat_obj, uid_int):
                 return True
         except Exception:
             continue
@@ -343,7 +364,7 @@ def start(update: Update, context: CallbackContext):
                 match = re.match("stngs_(.*)", args[0].lower())
                 target_chat = dispatcher.bot.getChat(match.group(1))
 
-                if is_user_admin(target_chat, user.id):
+                if _check_group_admin_live(target_chat, user.id):
                     send_settings(match.group(1), user.id, False)
                 else:
                     send_settings(match.group(1), user.id, True)
@@ -359,7 +380,7 @@ def start(update: Update, context: CallbackContext):
                 timeout=60,
             )
     else:
-        if not is_user_admin(chat, user.id):
+        if not _check_group_admin_live(chat, user.id):
             return
 
         update.effective_message.reply_text(
@@ -756,7 +777,7 @@ def get_help(update: Update, context: CallbackContext):
         return
 
     if chat.type != chat.PRIVATE:
-        if not is_user_admin(chat, user.id):
+        if not _check_group_admin_live(chat, user.id):
             return
         update.effective_message.reply_text(
             "Vui lòng sử dụng lệnh ở chat cá nhân"
@@ -946,7 +967,7 @@ def get_settings(update: Update, context: CallbackContext):
     msg = update.effective_message
 
     if chat.type != chat.PRIVATE:
-        if is_user_admin(chat, user.id):
+        if _check_group_admin_live(chat, user.id):
             text = "Nhấn vào đây để mở bảng cài đặt của nhóm này và của riêng bạn."
             msg.reply_text(
                 text,
@@ -1016,7 +1037,7 @@ def track_admin_commands(update: Update, context: CallbackContext):
     if len(text) < 2 or not text.startswith(("/", "!")):
         return
 
-    if user.id != 1087968824 and not is_user_admin(chat, user.id):
+    if not _check_group_admin_live(chat, user.id):
         return
 
     now = time.time()
@@ -1293,14 +1314,14 @@ def _memory_cleanup_job(context: CallbackContext):
 
 
 def main():
-    start_handler = CommandHandler("start", start, run_async=True)
+    start_handler = CustomCommandHandler("start", start, run_async=True)
 
-    help_handler = CommandHandler("help", get_help, run_async=True)
+    help_handler = CustomCommandHandler("help", get_help, run_async=True)
     help_callback_handler = CallbackQueryHandler(
         help_button, pattern=r"help_.*", run_async=True
     )
 
-    settings_handler = CommandHandler("settings", get_settings, run_async=True)
+    settings_handler = CustomCommandHandler("settings", get_settings, run_async=True)
     settings_callback_handler = CallbackQueryHandler(
         settings_button, pattern=r"stngs_", run_async=True
     )
@@ -1320,7 +1341,6 @@ def main():
         run_async=True,
     )
 
-    # Đặt admin_cmd_tracker ở group=-5 để không đụng độ với group=-4 của social_dl
     dispatcher.add_handler(admin_cmd_tracker, group=-5)
     dispatcher.add_handler(start_handler)
     dispatcher.add_handler(help_handler)
