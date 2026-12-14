@@ -1070,12 +1070,12 @@ AUTODL_CMD_HANDLER = CommandHandler(
     "autodl", autodl_toggle_command, filters=Filters.chat_type.groups, run_async=True
 )
 AUTODL_MSG_HANDLER = MessageHandler(
-    Filters.all & ~Filters.status_update & Filters.chat_type.groups,
+    (Filters.text | Filters.caption) & Filters.chat_type.groups,
     auto_social_download_handler,
     run_async=True,
 )
 
 dispatcher.add_handler(AUTODL_CMD_HANDLER)
-dispatcher.add_handler(AUTODL_MSG_HANDLER, group=0)
+dispatcher.add_handler(AUTODL_MSG_HANDLER, group=4)
 
 __handlers__ = [AUTODL_CMD_HANDLER, AUTODL_MSG_HANDLER]
