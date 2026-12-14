@@ -28,7 +28,7 @@ APIFY_API_KEY = os.environ.get("APIFY_API_KEY", "").strip()
 RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY", "").strip()
 RAPIDAPI_HOST = os.environ.get("RAPIDAPI_HOST", "").strip()
 
-MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024  # Giới hạn 48MB (dưới ngưỡng 50MB của Telegram)
+MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024
 DL_USER_COOLDOWN = 4.0
 _DL_SEMAPHORE = threading.Semaphore(3)
 
@@ -160,7 +160,7 @@ def _check_user_dl_cooldown(chat_id: int, user_id: int) -> bool:
 
 
 # ==============================================================================
-# NHẬN DIỆN & MỞ RỘNG LINK MẠNG XÃ HỘI (HỖ TRỢ CẢ LINK KHÔNG CÓ HTTP://)
+# NHẬN DIỆN & MỞ RỘNG LINK MẠNG XÃ HỘI
 # ==============================================================================
 SUPPORTED_URL_REGEX = re.compile(
     r"((?:https?://)?(?:[a-z0-9-]+\.)*"
@@ -198,7 +198,6 @@ def _normalize_url(raw_url: str) -> str:
 
 
 def _extract_supported_url_from_message(message) -> Optional[str]:
-    """Quét link từ cả text, caption và danh sách entities (url / text_link) của Telegram."""
     candidates: List[str] = []
 
     raw_text = (message.text or message.caption or "").strip()
@@ -997,7 +996,6 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
             extra_user_note=extra_note,
         )
 
-        # Xóa tin nhắn gốc chứa link và gửi trực tiếp media + caption
         deleted_original = False
         try:
             message.delete()
@@ -1083,7 +1081,7 @@ __help__ = """
 AUTODL_CMD_HANDLER = CommandHandler(
     "autodl", autodl_toggle_command, filters=Filters.chat_type.groups, run_async=True
 )
-# Đặt ở group=-1 để đón link ngay lập tức cho mọi người dùng & admin trước khi bị khóa link hay handler khác nuốt
+# Group -4 riêng biệt hoàn toàn với group -5 của admin_cmd_tracker và group -3/-2 của werewolf
 AUTODL_MSG_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update & Filters.chat_type.groups,
     auto_social_download_handler,
@@ -1091,6 +1089,6 @@ AUTODL_MSG_HANDLER = MessageHandler(
 )
 
 dispatcher.add_handler(AUTODL_CMD_HANDLER)
-dispatcher.add_handler(AUTODL_MSG_HANDLER, group=-1)
+dispatcher.add_handler(AUTODL_MSG_HANDLER, group=-4)
 
 __handlers__ = [AUTODL_CMD_HANDLER, AUTODL_MSG_HANDLER]
