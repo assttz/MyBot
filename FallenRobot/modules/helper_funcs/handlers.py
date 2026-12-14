@@ -1,3 +1,7 @@
+import telegram.ext as tg
+import telegram.ext.commandhandler as tg_cmd
+import telegram.ext.messagehandler as tg_msg
+import telegram.ext.regexhandler as tg_regex
 from pyrate_limiter import BucketFullException, Duration, Limiter, Rate
 from telegram import Update
 from telegram.ext import CommandHandler, Filters, MessageHandler, RegexHandler
@@ -103,7 +107,7 @@ class CustomCommandHandler(CommandHandler):
         if bot_uname and target_bot != bot_uname:
             return None
 
-        # Kiểm tra filter nhóm/riêng trực tiếp và ổn định (tránh lỗi PTB 13.15 Filters.chat_type.groups)
+        # Kiểm tra filter nhóm / chat riêng trực tiếp (khắc phục lỗi Filters.chat_type.groups trên PTB 13.15)
         if self._custom_filters is not None:
             if self._custom_filters is Filters.chat_type.groups:
                 chat = update.effective_chat
@@ -169,3 +173,14 @@ class CustomMessageHandler(MessageHandler):
         if _is_globally_blocked(update):
             return None
         return self.filters(update)
+
+
+# Tự động ánh xạ toàn bộ import `from telegram.ext import CommandHandler / MessageHandler / RegexHandler`
+# sang các Custom*Handler đã sửa lỗi ngay khi handlers.py được nạp
+tg.CommandHandler = CustomCommandHandler
+tg.MessageHandler = CustomMessageHandler
+tg.RegexHandler = CustomRegexHandler
+
+tg_cmd.CommandHandler = CustomCommandHandler
+tg_msg.MessageHandler = CustomMessageHandler
+tg_regex.RegexHandler = CustomRegexHandler
