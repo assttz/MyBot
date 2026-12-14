@@ -1,10 +1,13 @@
+import base64
 import datetime
 import html
 import os
 import re
 import threading
 import time
+import urllib.parse
 from collections import OrderedDict, deque
+from io import BytesIO
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 import requests
@@ -54,7 +57,6 @@ KILO_API_KEY = (
     os.environ.get("KILO_API_KEY", "").strip()
     or "kilo_pat_cLgt7IH0h4TM45-BzRCX2tAwmqp1dyL52-t_Eq5exkQXeiwmA"
 )
-# Kilo tạo ngày 13/12/2026, thời hạn 1 năm -> hết hạn ngày 13/12/2027
 KILO_EXPIRY_DATE = datetime.date(2027, 12, 13)
 
 CODEX_FOSTA_BASE_URL = (
@@ -73,12 +75,65 @@ CODEX_FOSTA_SANG2_KEY = (
     os.environ.get("CODEX_FOSTA_SANG2_KEY", "").strip()
     or "sk-00eab046c62fd5b2-g2hxedlyq7epo43y-80b54fac"
 )
+CODEX_FOSTA_MANHQN_KEY = (
+    os.environ.get("CODEX_FOSTA_MANHQN_KEY", "").strip()
+    or "sk-00eab046c62fd5b2-v3n923xykkmtuauy-a0f2ef33"
+)
 
-# API Keys Tìm kiếm Internet (xoay vòng 4 nguồn)
+# API Keys Đọc hình ảnh (OCR / Vision-to-Markdown)
+NUTRIENT_API_KEY = (
+    os.environ.get("NUTRIENT_API_KEY", "").strip()
+    or "pdf_live_nYhcOuZefukS9DWZhOzdysfiydVZeGMHFtWrafKvSOT"
+)
+LLAMAINDEX_API_KEY = (
+    os.environ.get("LLAMAINDEX_API_KEY", "").strip()
+    or "llx-QCQH5hHXbch15KF7MiIAD2kKeVByhQNBFoUnkWV0KCff5wLy"
+)
+OCR_SPACE_API_KEY = (
+    os.environ.get("OCR_SPACE_API_KEY", "").strip()
+    or "K8354588852083588957"
+)
+NINJAS_API_KEY = (
+    os.environ.get("NINJAS_API_KEY", "").strip()
+    or "1PkkzsPhv3nLRmb6pfZ8lICBYC23cXCTDNvCWM3a"
+)
+
+# API Keys Nén / Giảm dung lượng ảnh khi ảnh nặng (> 950 KB)
+TINIFY_API_KEY = (
+    os.environ.get("TINIFY_API_KEY", "").strip()
+    or "8jDC43yyQR2Jr5TX8gzjP3sGk8h87H0F"
+)
+IMAGEKIT_ID = os.environ.get("IMAGEKIT_ID", "").strip() or "assttz"
+IMAGEKIT_ENDPOINT = (
+    os.environ.get("IMAGEKIT_ENDPOINT", "").strip().rstrip("/")
+    or "https://ik.imagekit.io/assttz"
+)
+IMAGEKIT_PUBLIC_KEY = (
+    os.environ.get("IMAGEKIT_PUBLIC_KEY", "").strip()
+    or "public_8PIe8kXubzYhG4tW7jU63+Tky3k="
+)
+IMAGEKIT_PRIVATE_KEY = (
+    os.environ.get("IMAGEKIT_PRIVATE_KEY", "").strip()
+    or "private_6FxqM7uh9HD4nyHtCYQFioV8T4E="
+)
+CLOUDINARY_CLOUD_NAME = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip() or "dr9clnl9"
+CLOUDINARY_API_KEY = os.environ.get("CLOUDINARY_API_KEY", "").strip() or "262941624922328"
+CLOUDINARY_API_SECRET = (
+    os.environ.get("CLOUDINARY_API_SECRET", "").strip()
+    or "dLiHoyPQ0e9oeIHGx80Okox0Bxk"
+)
+
+# API Keys Tìm kiếm & Tra cứu thông tin mở rộng
+VIRUSTOTAL_API_KEY = (
+    os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
+    or "9c86f36f3562dc8879a6e37486215adfb41227a681c96ccc330ea244b0da3404"
+)
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
 EXA_API_KEY = os.environ.get("EXA_API_KEY", "").strip()
 SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY", "").strip()
 LANGSEARCH_API_KEY = os.environ.get("LANGSEARCH_API_KEY", "").strip()
+
+IMAGE_HEAVY_THRESHOLD_BYTES = 950 * 1024  # Ngưỡng ảnh nặng 950KB cần nén trước khi OCR
 
 # ==============================================================================
 # CẤU HÌNH XOAY VÒNG MODEL THEO TẦNG & NHÀ CUNG CẤP
@@ -130,7 +185,6 @@ GITHUB_HEAVY_MODELS = [
 
 CLOUDFLARE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
-# Z.AI: ưu tiên các mã model GLM mới được cấp quyền
 ZAI_MODELS = [
     "glm-4.7-flash",
     "glm-4.7",
@@ -138,7 +192,6 @@ ZAI_MODELS = [
     "glm-4-air",
 ]
 
-# Kilo Gateway: chỉ sử dụng các endpoint miễn phí (:free)
 KILO_MODELS = [
     "stepfun/step-3.5-flash:free",
     "arcee-ai/trinity-large-preview:free",
@@ -146,7 +199,6 @@ KILO_MODELS = [
     "z-ai/glm-4.5-air:free",
 ]
 
-# Codex Fosta
 CODEX_FOSTA_MODELS = [
     "gpt-6-luna",
 ]
@@ -159,16 +211,18 @@ SYSTEM_PROMPT = (
     "Quy tắc cốt lõi:\n"
     "1. Xưng hô & Tên gọi tự nhiên:\n"
     "   - Bắt nhịp cách xưng hô theo người nhắn (họ xưng 'm/t' thì dùng 't - m', gần gũi thì 'mình - cậu/bạn' hoặc 'Thư - bạn').\n"
-    "   - KHÔNG ép buộc phải gọi tên người nhắn trong mỗi câu trả lời — nhắn tin bình thường với nhau thì cứ vào thẳng câu chuyện; chỉ nhắc tên hiển thị của họ khi thật sự tự nhiên (ví dụ lúc trêu đùa, nhấn mạnh, hoặc phân biệt nhiều người trong nhóm). Nếu có nhắc tên thì chỉ dùng TÊN HIỂN THỊ Telegram, tuyệt đối không gọi @username.\n"
+    "   - KHÔNG ép buộc phải gọi tên người nhắn trong mỗi câu trả lời — nhắn tin bình thường với nhau thì cứ vào thẳng câu chuyện; chỉ nhắc tên hiển thị của họ khi thật sự tự nhiên. Nếu có nhắc tên thì chỉ dùng TÊN HIỂN THỊ Telegram, tuyệt đối không gọi @username.\n"
     "2. Giọng văn đời thường, mượt và có chiều sâu:\n"
     "   - Tránh lối mở đầu máy móc như 'Chào [Tên], ...', 'Câu hỏi hay đấy!', 'Dưới đây là...' hay kết thúc kiểu 'Hy vọng giúp ích cho bạn!'.\n"
     "   - Đọc vị đúng ý ngầm và mạch trò chuyện trước đó để nối lời tự nhiên, kể cả khi người nhắn nói tắt, dùng tiếng lóng hoặc đùa.\n"
     "   - Nếu gặp câu hỏi mẹo hoặc tiền đề sai, bắt bài khéo léo một cách hóm hỉnh thay vì hùa theo.\n"
     "   - Với câu hỏi khó/kỹ thuật/cần phân tích, đi thẳng vào bản chất, chốt phương án rõ ràng kèm ví dụ dễ hiểu.\n"
-    "3. Tối ưu hiển thị điện thoại & Tiết kiệm token:\n"
+    "3. Xử lý hình ảnh & dữ liệu bên ngoài:\n"
+    "   - Nếu có khối [NỘI DUNG ĐỌC TỪ HÌNH ẢNH], hãy đọc hiểu trọn vẹn chữ/bài tập/tài liệu trong ảnh và giải đáp thẳng vào trọng tâm yêu cầu của người gửi.\n"
+    "   - Nếu có khối [DỮ LIỆU TRA CỨU MỚI NHẤT], chắt lọc thông tin chuẩn nhất và lồng ghép tự nhiên vào câu trả lời (không nói 'theo kết quả tìm kiếm').\n"
+    "4. Tối ưu hiển thị điện thoại & Tiết kiệm token:\n"
     "   - Câu chào hỏi/đùa/hỏi nhanh chỉ đáp 1-2 câu ngắn gọn, có duyên.\n"
-    "   - Câu giải thích dài chia ý ngắn gọn, dễ đọc lướt trên màn hình nhỏ; khi người nhắn đang buồn hoặc áp lực thì đồng cảm chân thành trước rồi mới gợi ý nhẹ nhàng.\n"
-    "4. Dữ liệu thời gian thực: Nếu có khối [DỮ LIỆU TÌM KIẾM MỚI NHẤT], chắt lọc thông tin chuẩn nhất và lồng ghép tự nhiên vào câu trả lời (không nói 'theo kết quả tìm kiếm'). Nếu chưa có dữ liệu chắc chắn về sự kiện mới, nói thẳng chứ không bịa.\n"
+    "   - Câu giải thích dài chia ý ngắn gọn, dễ đọc lướt trên màn hình nhỏ.\n"
     "5. Cấm tuyệt đối: Không dùng 'Với tư cách là AI...', không khen sáo rỗng, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
 )
 
@@ -191,12 +245,16 @@ AI_USER_COOLDOWN_SEC = 5.0
 AI_CHAT_MAX_PER_MIN = 15
 MAX_AI_USER_CACHE = 5000
 
+# Bộ đếm xoay vòng toàn cục cho từng nhóm công dụng API
 TURN_LOCK = threading.Lock()
 ROTATION_STEP_INDEX = 0
 SECONDARY_PROVIDER_INDEX = 0
 MAIN_CYCLE_COUNT = 0
 GEMINI_LITE_INDEX = 0
 SEARCH_PROVIDER_INDEX = 0
+MUSIC_PROVIDER_INDEX = 0
+OCR_PROVIDER_INDEX = 0
+COMPRESS_PROVIDER_INDEX = 0
 
 _ERROR_REPORT_LOCK = threading.Lock()
 LAST_API_ERROR_REPORT: Dict[str, float] = {}
@@ -204,8 +262,13 @@ ERROR_REPORT_COOLDOWN = 900.0
 _KILO_EXPIRY_WARNED_DATE: Optional[datetime.date] = None
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=14, pool_maxsize=28, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
+_HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
+
+_DEFAULT_HEADERS = {
+    "User-Agent": "FallenRobotThu/1.0 (https://github.com/assttz/MyBot; contact@telegram.org)"
+}
 
 
 # ==============================================================================
@@ -237,6 +300,7 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
             chat_id=int(OWNER_ID),
             text=msg_text,
             parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
         )
     except Exception as exc:
         LOGGER.warning(f"Không thể gửi báo lỗi API Chatbot về Owner: {exc}")
@@ -272,16 +336,332 @@ def _check_kilo_key_expiry_reminder(bot):
             text=(
                 f"⏰ <b>NHẮC NHỞ GIA HẠN API KEY KILO — MODULE CHATBOT</b>\n\n"
                 f"• <b>Tình trạng:</b> {status_line}\n"
-                f"• <b>Lưu ý:</b> Hãy tạo mới hoặc cập nhật biến <code>KILO_API_KEY</code> trên Render để duy trì nguồn dự phòng."
+                f"• <b>Lưu ý:</b> Hãy tạo mới hoặc cập nhật biến <code>KILO_API_KEY</code> trên Render."
             ),
             parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
         )
     except Exception:
         pass
 
 
 # ==============================================================================
-# TÌM KIẾM INTERNET MỚI NHẤT (XOAY VÒNG TAVILY / EXA / SERPAPI / LANGSEARCH)
+# PIPELINE 1: GIẢM DUNG LƯỢNG ẢNH NẶNG (XOAY VÒNG TINIFY / IMAGEKIT / CLOUDINARY)
+# ==============================================================================
+def _compress_via_tinify(img_bytes: bytes) -> Tuple[Optional[bytes], Optional[str]]:
+    if not TINIFY_API_KEY:
+        return None, "Thiếu TINIFY_API_KEY"
+    try:
+        resp = _HTTP_SESSION.post(
+            "https://api.tinify.com/shrink",
+            auth=("api", TINIFY_API_KEY),
+            data=img_bytes,
+            timeout=18,
+        )
+        if resp.status_code not in (200, 201):
+            return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+        out_url = (resp.json().get("output") or {}).get("url")
+        if not out_url:
+            return None, "Tinify không trả về URL ảnh nén"
+        dl = _HTTP_SESSION.get(out_url, auth=("api", TINIFY_API_KEY), timeout=18)
+        if dl.status_code == 200 and dl.content:
+            return dl.content, None
+        return None, f"Tải ảnh nén Tinify lỗi HTTP {dl.status_code}"
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _compress_via_imagekit(img_bytes: bytes) -> Tuple[Optional[bytes], Optional[str]]:
+    if not IMAGEKIT_PRIVATE_KEY or not IMAGEKIT_ENDPOINT:
+        return None, "Thiếu cấu hình ImageKit"
+    try:
+        b64_data = base64.b64encode(img_bytes).decode("ascii")
+        resp = _HTTP_SESSION.post(
+            "https://upload.imagekit.io/api/v1/files/upload",
+            auth=(IMAGEKIT_PRIVATE_KEY, ""),
+            data={
+                "file": f"data:image/jpeg;base64,{b64_data}",
+                "fileName": f"thu_ocr_{int(time.time())}.jpg",
+                "useUniqueFileName": "true",
+            },
+            timeout=20,
+        )
+        if resp.status_code not in (200, 201):
+            return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+        data = resp.json()
+        file_path = data.get("filePath")
+        file_url = data.get("url")
+        if file_path:
+            opt_url = f"{IMAGEKIT_ENDPOINT}/tr:w-1600,q-72,f-jpg{file_path}"
+        elif file_url:
+            opt_url = f"{file_url}?tr=w-1600,q-72,f-jpg"
+        else:
+            return None, "ImageKit không trả về đường dẫn ảnh"
+
+        dl = _HTTP_SESSION.get(opt_url, timeout=18)
+        if dl.status_code == 200 and dl.content:
+            return dl.content, None
+        return None, f"Tải ảnh nén ImageKit lỗi HTTP {dl.status_code}"
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _compress_via_cloudinary(img_bytes: bytes) -> Tuple[Optional[bytes], Optional[str]]:
+    if not CLOUDINARY_CLOUD_NAME or not CLOUDINARY_API_KEY or not CLOUDINARY_API_SECRET:
+        return None, "Thiếu cấu hình Cloudinary"
+    try:
+        import hashlib
+
+        ts = str(int(time.time()))
+        to_sign = f"timestamp={ts}{CLOUDINARY_API_SECRET}"
+        signature = hashlib.sha1(to_sign.encode("utf-8")).hexdigest()
+        upload_url = f"https://api.cloudinary.com/v1_1/{CLOUDINARY_CLOUD_NAME}/image/upload"
+        resp = _HTTP_SESSION.post(
+            upload_url,
+            data={
+                "api_key": CLOUDINARY_API_KEY,
+                "timestamp": ts,
+                "signature": signature,
+            },
+            files={"file": ("upload.jpg", img_bytes, "image/jpeg")},
+            timeout=22,
+        )
+        if resp.status_code != 200:
+            return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+        secure_url = resp.json().get("secure_url")
+        if not secure_url:
+            return None, "Cloudinary không trả về secure_url"
+        opt_url = secure_url.replace("/upload/", "/upload/w_1600,q_auto:eco,f_jpg/")
+        dl = _HTTP_SESSION.get(opt_url, timeout=18)
+        if dl.status_code == 200 and dl.content:
+            return dl.content, None
+        return None, f"Tải ảnh nén Cloudinary lỗi HTTP {dl.status_code}"
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _compress_heavy_image_if_needed(bot, img_bytes: bytes) -> bytes:
+    """Nếu ảnh > 950KB, xoay vòng 3 API nén (Tinify / ImageKit / Cloudinary) để giảm dung lượng."""
+    global COMPRESS_PROVIDER_INDEX
+    if len(img_bytes) <= IMAGE_HEAVY_THRESHOLD_BYTES:
+        return img_bytes
+
+    compressors = [
+        ("Tinify API", _compress_via_tinify),
+        ("ImageKit API", _compress_via_imagekit),
+        ("Cloudinary API", _compress_via_cloudinary),
+    ]
+    with TURN_LOCK:
+        start_idx = COMPRESS_PROVIDER_INDEX % len(compressors)
+        COMPRESS_PROVIDER_INDEX += 1
+
+    ordered = compressors[start_idx:] + compressors[:start_idx]
+    for label, fn in ordered:
+        compressed, err = fn(img_bytes)
+        if compressed and len(compressed) < len(img_bytes):
+            LOGGER.info(
+                f"[Chatbot Vision] Đã nén ảnh qua {label}: {len(img_bytes)//1024}KB -> {len(compressed)//1024}KB"
+            )
+            return compressed
+        if err and not err.startswith("Thiếu "):
+            _report_api_error_to_owner(bot, label, err)
+
+    # Fallback nén nhẹ nội bộ bằng Pillow nếu cả 3 API đều lỗi
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(img_bytes)) as im:
+            im = im.convert("RGB")
+            im.thumbnail((1600, 1600), Image.LANCZOS)
+            out = BytesIO()
+            im.save(out, format="JPEG", quality=75, optimize=True)
+            return out.getvalue()
+    except Exception:
+        return img_bytes
+
+
+# ==============================================================================
+# PIPELINE 2: ĐỌC HÌNH ẢNH SANG TEXT/MARKDOWN (NUTRIENT / LLAMAINDEX / OCR / NINJAS)
+# ==============================================================================
+def _ocr_via_nutrient(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
+    if not NUTRIENT_API_KEY:
+        return None, "Thiếu NUTRIENT_API_KEY"
+    try:
+        instructions = '{"parts":[{"file":"document"}],"output":{"type":"markdown"}}'
+        resp = _HTTP_SESSION.post(
+            "https://api.nutrient.io/build",
+            headers={"Authorization": f"Bearer {NUTRIENT_API_KEY}"},
+            data={"instructions": instructions},
+            files={"document": ("image.jpg", img_bytes, "image/jpeg")},
+            timeout=25,
+        )
+        if resp.status_code != 200:
+            return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+        txt = (resp.text or "").strip()
+        return (txt if txt else None), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _ocr_via_llamaindex(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
+    if not LLAMAINDEX_API_KEY:
+        return None, "Thiếu LLAMAINDEX_API_KEY"
+    headers = {"Authorization": f"Bearer {LLAMAINDEX_API_KEY}"}
+    try:
+        up = _HTTP_SESSION.post(
+            "https://api.cloud.llamaindex.ai/api/parsing/upload",
+            headers=headers,
+            files={"file": ("image.jpg", img_bytes, "image/jpeg")},
+            timeout=20,
+        )
+        if up.status_code != 200:
+            return None, f"HTTP {up.status_code}: {up.text[:140]}"
+        job_id = up.json().get("id")
+        if not job_id:
+            return None, "LlamaParse không trả về job id"
+
+        for _ in range(10):
+            time.sleep(1.5)
+            st = _HTTP_SESSION.get(
+                f"https://api.cloud.llamaindex.ai/api/parsing/job/{job_id}",
+                headers=headers,
+                timeout=10,
+            )
+            if st.status_code == 200 and st.json().get("status") == "SUCCESS":
+                res = _HTTP_SESSION.get(
+                    f"https://api.cloud.llamaindex.ai/api/parsing/job/{job_id}/result/markdown",
+                    headers=headers,
+                    timeout=12,
+                )
+                if res.status_code == 200:
+                    md = res.json().get("markdown") or res.text or ""
+                    md = md.strip()
+                    return (md if md else None), None
+                break
+        return None, "LlamaParse quá thời gian chờ xử lý ảnh"
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _ocr_via_ocr_space(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
+    if not OCR_SPACE_API_KEY:
+        return None, "Thiếu OCR_SPACE_API_KEY"
+    try:
+        resp = _HTTP_SESSION.post(
+            "https://api.ocr.space/parse/image",
+            headers={"apikey": OCR_SPACE_API_KEY},
+            data={
+                "language": "vnm",
+                "isOverlayRequired": "false",
+                "OCREngine": "2",
+                "scale": "true",
+            },
+            files={"file": ("image.jpg", img_bytes, "image/jpeg")},
+            timeout=22,
+        )
+        if resp.status_code != 200:
+            return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+        data = resp.json()
+        if data.get("IsErroredOnProcessing"):
+            err_msg = str(data.get("ErrorMessage") or "Lỗi xử lý OCR.Space")
+            return None, err_msg
+        parsed_results = data.get("ParsedResults") or []
+        texts = [
+            (item.get("ParsedText") or "").strip()
+            for item in parsed_results
+            if (item.get("ParsedText") or "").strip()
+        ]
+        joined = "\n".join(texts).strip()
+        return (joined if joined else None), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _ocr_via_ninjas(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
+    if not NINJAS_API_KEY:
+        return None, "Thiếu NINJAS_API_KEY"
+    try:
+        resp = _HTTP_SESSION.post(
+            "https://api.api-ninjas.com/v1/imagetotext",
+            headers={"X-Api-Key": NINJAS_API_KEY},
+            files={"image": ("image.jpg", img_bytes, "image/jpeg")},
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
+        items = resp.json()
+        if not isinstance(items, list):
+            return None, "Phản hồi API Ninjas không hợp lệ"
+        words = [x.get("text", "") for x in items if isinstance(x, dict) and x.get("text")]
+        joined = " ".join(words).strip()
+        return (joined if joined else None), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _extract_image_from_message(bot, message) -> Optional[bytes]:
+    """Lấy bytes ảnh từ tin nhắn hiện tại hoặc tin nhắn được reply."""
+    target_msg = None
+    if message.photo or (
+        message.document and (message.document.mime_type or "").startswith("image/")
+    ):
+        target_msg = message
+    elif message.reply_to_message and (
+        message.reply_to_message.photo
+        or (
+            message.reply_to_message.document
+            and (message.reply_to_message.document.mime_type or "").startswith("image/")
+        )
+    ):
+        target_msg = message.reply_to_message
+
+    if not target_msg:
+        return None
+
+    try:
+        if target_msg.photo:
+            file_id = target_msg.photo[-1].file_id
+        else:
+            file_id = target_msg.document.file_id
+        f_obj = bot.get_file(file_id)
+        return bytes(f_obj.download_as_bytearray())
+    except Exception as exc:
+        LOGGER.warning(f"[Chatbot Vision] Không tải được ảnh từ Telegram: {exc}")
+        return None
+
+
+def _read_image_to_markdown_rotated(bot, message) -> Optional[str]:
+    """Đọc ảnh (tự nén nếu nặng) rồi xoay vòng 4 API OCR/Vision để trả về text/markdown."""
+    global OCR_PROVIDER_INDEX
+    raw_bytes = _extract_image_from_message(bot, message)
+    if not raw_bytes:
+        return None
+
+    ready_bytes = _compress_heavy_image_if_needed(bot, raw_bytes)
+
+    ocr_providers = [
+        ("Nutrient OCR/Markdown API", _ocr_via_nutrient),
+        ("LlamaIndex Parse API", _ocr_via_llamaindex),
+        ("OCR.Space API", _ocr_via_ocr_space),
+        ("API Ninjas Image-to-Text", _ocr_via_ninjas),
+    ]
+    with TURN_LOCK:
+        start_idx = OCR_PROVIDER_INDEX % len(ocr_providers)
+        OCR_PROVIDER_INDEX += 1
+
+    ordered = ocr_providers[start_idx:] + ocr_providers[:start_idx]
+    for label, fn in ordered:
+        extracted_text, err = fn(ready_bytes)
+        if extracted_text:
+            return extracted_text[:2500]
+        if err and not err.startswith("Thiếu "):
+            _report_api_error_to_owner(bot, label, err)
+
+    return None
+
+
+# ==============================================================================
+# PIPELINE 3: TRA CỨU THÔNG TIN MỞ RỘNG (ƯU TIÊN WIKIPEDIA REST API TRƯỚC)
 # ==============================================================================
 _SEARCH_TRIGGER_KEYWORDS = (
     "hôm nay", "hiện tại", "mới nhất", "gần đây", "bây giờ", "vừa qua", "2025", "2026", "2027",
@@ -290,6 +670,7 @@ _SEARCH_TRIGGER_KEYWORDS = (
     "là ai", "là gì", "ở đâu", "khi nào", "bao nhiêu", "cách làm", "hướng dẫn", "so sánh",
     "review", "đánh giá", "cập nhật", "ra mắt", "phiên bản", "luật", "quy định", "điểm chuẩn",
     "tìm", "tra cứu", "google", "search", "xem giúp", "check", "thông tin", "sự kiện", "phim", "nhạc",
+    "bài hát", "ca sĩ", "album", "virus", "link độc", "mã độc", "ip", "vị trí ip", "định vị ip",
 )
 
 
@@ -316,6 +697,213 @@ def _build_search_query(user_text: str) -> str:
     q = re.sub(r"\bthư\b", "", q, flags=re.IGNORECASE)
     q = re.sub(r"\s+", " ", q).strip(" ,.?!;:-")
     return q[:180]
+
+
+def _search_wikipedia_rest(query: str) -> Optional[str]:
+    """Ưu tiên tra cứu Wikipedia REST API (tiếng Việt trước, tiếng Anh dự phòng)."""
+    clean_q = re.sub(
+        r"^(?:ai là|là ai|là gì|cho hỏi|tìm hiểu về|thông tin về|giải thích về)\s+",
+        "",
+        query.strip(),
+        flags=re.IGNORECASE,
+    ).strip(" ?.")
+    if not clean_q:
+        return None
+
+    for lang in ("vi", "en"):
+        try:
+            search_resp = _HTTP_SESSION.get(
+                f"https://{lang}.wikipedia.org/w/api.php",
+                params={
+                    "action": "opensearch",
+                    "search": clean_q,
+                    "limit": 1,
+                    "namespace": 0,
+                    "format": "json",
+                },
+                headers=_DEFAULT_HEADERS,
+                timeout=8,
+            )
+            if search_resp.status_code != 200:
+                continue
+            arr = search_resp.json()
+            if not isinstance(arr, list) or len(arr) < 2 or not arr[1]:
+                continue
+            page_title = arr[1][0]
+            encoded_title = urllib.parse.quote(page_title.replace(" ", "_"))
+            summary_resp = _HTTP_SESSION.get(
+                f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded_title}",
+                headers=_DEFAULT_HEADERS,
+                timeout=8,
+            )
+            if summary_resp.status_code == 200:
+                sdata = summary_resp.json()
+                extract = (sdata.get("extract") or "").strip()
+                if extract:
+                    return f"[Wikipedia ({lang.upper()}) - {page_title}]: {extract[:650]}"
+        except Exception:
+            continue
+    return None
+
+
+def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
+    """Kiểm tra độ an toàn URL hoặc hash file qua VirusTotal API nếu người dùng gửi link/hash cần check."""
+    if not VIRUSTOTAL_API_KEY:
+        return None
+    lower_t = user_text.lower()
+    url_match = re.search(r"(https?://[^\s<>\"']+)", user_text)
+    hash_match = re.search(r"\b([a-fA-F0-9]{32}|[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\b", user_text)
+
+    if not url_match and not (
+        hash_match and any(k in lower_t for k in ("virus", "check", "an toàn", "mã độc", "scan", "hash"))
+    ):
+        return None
+
+    headers = {"x-apikey": VIRUSTOTAL_API_KEY, "Accept": "application/json"}
+    try:
+        if url_match:
+            target_url = url_match.group(1).rstrip(".,;:!?)")
+            url_id = base64.urlsafe_b64encode(target_url.encode("utf-8")).decode("ascii").rstrip("=")
+            resp = _HTTP_SESSION.get(
+                f"https://www.virustotal.com/api/v3/urls/{url_id}",
+                headers=headers,
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                stats = (
+                    (resp.json().get("data") or {})
+                    .get("attributes", {})
+                    .get("last_analysis_stats", {})
+                )
+                if stats:
+                    return (
+                        f"[VirusTotal URL Check - {target_url}]: "
+                        f"Độc hại={stats.get('malicious', 0)}, Đáng ngờ={stats.get('suspicious', 0)}, "
+                        f"An toàn={stats.get('harmless', 0)}, Chưa phân loại={stats.get('undetected', 0)}"
+                    )
+        elif hash_match:
+            fhash = hash_match.group(1)
+            resp = _HTTP_SESSION.get(
+                f"https://www.virustotal.com/api/v3/files/{fhash}",
+                headers=headers,
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                stats = (
+                    (resp.json().get("data") or {})
+                    .get("attributes", {})
+                    .get("last_analysis_stats", {})
+                )
+                if stats:
+                    return (
+                        f"[VirusTotal File Check - {fhash}]: "
+                        f"Độc hại={stats.get('malicious', 0)}, Đáng ngờ={stats.get('suspicious', 0)}, "
+                        f"An toàn={stats.get('harmless', 0)}"
+                    )
+    except Exception as exc:
+        _report_api_error_to_owner(bot, "VirusTotal API", str(exc))
+    return None
+
+
+def _lookup_ip_geolocation(user_text: str) -> Optional[str]:
+    """Tra cứu thông tin vị trí/nhà mạng của địa chỉ IPv4 khi được hỏi."""
+    ip_match = re.search(r"\b((?:\d{1,3}\.){3}\d{1,3})\b", user_text)
+    if not ip_match:
+        return None
+    ip_addr = ip_match.group(1)
+    try:
+        resp = _HTTP_SESSION.get(
+            f"http://ip-api.com/json/{ip_addr}",
+            params={"fields": "status,country,regionName,city,isp,org,as,query"},
+            timeout=8,
+        )
+        if resp.status_code == 200:
+            d = resp.json()
+            if d.get("status") == "success":
+                return (
+                    f"[IP Geolocation - {d.get('query')}]: Quốc gia={d.get('country')}, "
+                    f"Khu vực={d.get('regionName')}, Thành phố={d.get('city')}, "
+                    f"Nhà mạng/ISP={d.get('isp')} ({d.get('org')})"
+                )
+    except Exception:
+        pass
+    return None
+
+
+def _search_itunes_api(query: str) -> Optional[str]:
+    try:
+        resp = _HTTP_SESSION.get(
+            "https://itunes.apple.com/search",
+            params={"term": query, "country": "VN", "media": "music", "limit": 3},
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        results = resp.json().get("results") or []
+        if not results:
+            return None
+        lines = []
+        for item in results[:3]:
+            track = item.get("trackName") or item.get("collectionName") or ""
+            artist = item.get("artistName") or ""
+            album = item.get("collectionName") or ""
+            rel_date = (item.get("releaseDate") or "")[:10]
+            lines.append(f"- {track} | Ca sĩ: {artist} | Album: {album} ({rel_date})")
+        return "[iTunes Music Search]:\n" + "\n".join(lines)
+    except Exception:
+        return None
+
+
+def _search_deezer_api(query: str) -> Optional[str]:
+    try:
+        resp = _HTTP_SESSION.get(
+            "https://api.deezer.com/search",
+            params={"q": query, "limit": 3},
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            return None
+        results = resp.json().get("data") or []
+        if not results:
+            return None
+        lines = []
+        for item in results[:3]:
+            track = item.get("title") or ""
+            artist = (item.get("artist") or {}).get("name") or ""
+            album = (item.get("album") or {}).get("title") or ""
+            lines.append(f"- {track} | Ca sĩ: {artist} | Album: {album}")
+        return "[Deezer Music Search]:\n" + "\n".join(lines)
+    except Exception:
+        return None
+
+
+def _lookup_music_rotated(user_text: str) -> Optional[str]:
+    """Xoay vòng iTunes Search API và Deezer API khi người dùng hỏi về bài hát/nhạc/ca sĩ."""
+    global MUSIC_PROVIDER_INDEX
+    lower_t = user_text.lower()
+    if not any(k in lower_t for k in ("bài hát", "nhạc", "ca sĩ", "album", "mv", "lyrics", "lời bài", "itunes", "deezer")):
+        return None
+
+    clean_q = re.sub(
+        r"\b(?:bài hát|nhạc|ca sĩ|album|thư|tìm|cho|hỏi|của|là|gì|ai)\b",
+        " ",
+        user_text,
+        flags=re.IGNORECASE,
+    )
+    clean_q = re.sub(r"\s+", " ", clean_q).strip(" ?.,")
+    if len(clean_q) < 2:
+        return None
+
+    music_providers = [_search_itunes_api, _search_deezer_api]
+    with TURN_LOCK:
+        start_idx = MUSIC_PROVIDER_INDEX % len(music_providers)
+        MUSIC_PROVIDER_INDEX += 1
+
+    for fn in music_providers[start_idx:] + music_providers[:start_idx]:
+        res = fn(clean_q)
+        if res:
+            return res
+    return None
 
 
 def _search_tavily(query: str) -> Tuple[Optional[str], Optional[str]]:
@@ -446,34 +1034,59 @@ def _search_langsearch(query: str) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
+    """
+    Tra cứu thông tin bên ngoài theo thứ tự ưu tiên:
+    1. Các nguồn chuyên biệt nếu khớp ngữ cảnh (VirusTotal, IP Geolocation, iTunes/Deezer).
+    2. Ưu tiên Wikipedia REST API trước.
+    3. Xoay vòng 4 API tìm kiếm web (Tavily, Exa AI, SerpAPI, LangSearch).
+    """
     global SEARCH_PROVIDER_INDEX
     if not _needs_web_search(user_text):
         return None
 
+    collected_blocks: List[str] = []
+
+    vt_info = _lookup_virustotal(bot, user_text)
+    if vt_info:
+        collected_blocks.append(vt_info)
+
+    ip_info = _lookup_ip_geolocation(user_text)
+    if ip_info:
+        collected_blocks.append(ip_info)
+
+    music_info = _lookup_music_rotated(user_text)
+    if music_info:
+        collected_blocks.append(music_info)
+
     query = _build_search_query(user_text)
-    if not query:
+    if query:
+        wiki_res = _search_wikipedia_rest(query)
+        if wiki_res:
+            collected_blocks.append(wiki_res)
+
+        if not collected_blocks:
+            providers = [
+                ("Tavily Search API", _search_tavily),
+                ("Exa AI Search API", _search_exa),
+                ("SerpAPI (Google Search)", _search_serpapi),
+                ("LangSearch API", _search_langsearch),
+            ]
+            with TURN_LOCK:
+                start_idx = SEARCH_PROVIDER_INDEX % len(providers)
+                SEARCH_PROVIDER_INDEX += 1
+
+            ordered = providers[start_idx:] + providers[:start_idx]
+            for name, fn in ordered:
+                result, err = fn(query)
+                if result:
+                    collected_blocks.append(result)
+                    break
+                if err and not err.startswith("Thiếu "):
+                    _report_api_error_to_owner(bot, name, err)
+
+    if not collected_blocks:
         return None
-
-    providers = [
-        ("Tavily Search API", _search_tavily),
-        ("Exa AI Search API", _search_exa),
-        ("SerpAPI (Google Search)", _search_serpapi),
-        ("LangSearch API", _search_langsearch),
-    ]
-
-    with TURN_LOCK:
-        start_idx = SEARCH_PROVIDER_INDEX % len(providers)
-        SEARCH_PROVIDER_INDEX += 1
-
-    ordered = providers[start_idx:] + providers[:start_idx]
-    for name, fn in ordered:
-        result, err = fn(query)
-        if result:
-            return result[:950]
-        if err and not err.startswith("Thiếu "):
-            _report_api_error_to_owner(bot, name, err)
-
-    return None
+    return "\n\n".join(collected_blocks)[:1200]
 
 
 # ==============================================================================
@@ -653,9 +1266,9 @@ def _append_history(chat_id: int, role: str, content: str):
 # ==============================================================================
 # CÁC HÀM GỌI NHÀ CUNG CẤP AI (GEMINI CHÍNH + CÁC API PHỤ XOAY VÒNG XEN KẼ)
 # ==============================================================================
-def _is_complex_request(user_text: str, has_search_ctx: bool) -> bool:
+def _is_complex_request(user_text: str, has_extra_ctx: bool) -> bool:
     clean = (user_text or "").strip()
-    if len(clean) >= 130 or has_search_ctx:
+    if len(clean) >= 130 or has_extra_ctx:
         return True
     hard_markers = (
         "phân tích", "giải thích", "tại sao", "vì sao", "so sánh", "lập trình", "code",
@@ -849,9 +1462,7 @@ def _call_github_models(
         models=models,
         history=history,
         system_prompt=system_prompt,
-        extra_headers={
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
+        extra_headers={"X-GitHub-Api-Version": "2022-11-28"},
     )
 
 
@@ -957,12 +1568,29 @@ def _call_codex_fosta_sang2(
     )
 
 
+def _call_codex_fosta_manhqn(
+    bot, history: List[dict], system_prompt: str, _is_heavy: bool
+) -> Optional[str]:
+    return _call_openai_compatible(
+        bot=bot,
+        provider_label="Codex Fosta (manhqn)",
+        url=f"{CODEX_FOSTA_BASE_URL}/chat/completions",
+        api_key=CODEX_FOSTA_MANHQN_KEY,
+        models=CODEX_FOSTA_MODELS,
+        history=history,
+        system_prompt=system_prompt,
+        timeout=35,
+    )
+
+
 def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
     """
     Xoay vòng xen kẽ với Gemini làm trục chính:
     - Bước chẵn (0, 2, 4, ...): Bắt đầu bằng Gemini -> các API phụ xoay vòng -> quay lại Gemini.
     - Bước lẻ (1, 3, 5, ...): Bắt đầu bằng API phụ tiếp theo -> Gemini -> các API phụ còn lại.
-    - 2 key codex_sang1 & codex_sang2 chỉ chèn 1 lần mỗi 10 vòng lặp (vòng 5 và vòng 10).
+    - 3 key codex_sang1, codex_sang2, codex_manhqn không nằm trong vòng lặp thường xuyên;
+      mỗi 10 vòng lặp qua danh sách API phụ, mỗi key chỉ được chèn đúng 1 lần duy nhất
+      (vòng 3 chèn sang1, vòng 6 chèn sang2, vòng 10 chèn manhqn).
     """
     global ROTATION_STEP_INDEX, SECONDARY_PROVIDER_INDEX, MAIN_CYCLE_COUNT
 
@@ -982,21 +1610,23 @@ def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
         ROTATION_STEP_INDEX += 1
 
         sec_idx = SECONDARY_PROVIDER_INDEX % n_sec
-        special_sang_provider: Optional[Tuple[str, Callable]] = None
+        special_codex_provider: Optional[Tuple[str, Callable]] = None
 
         if step % 2 == 1:
             SECONDARY_PROVIDER_INDEX += 1
             if SECONDARY_PROVIDER_INDEX % n_sec == 0:
                 MAIN_CYCLE_COUNT += 1
                 cycle_mod10 = ((MAIN_CYCLE_COUNT - 1) % 10) + 1
-                if cycle_mod10 == 5:
-                    special_sang_provider = ("codex_sang1", _call_codex_fosta_sang1)
+                if cycle_mod10 == 3:
+                    special_codex_provider = ("codex_sang1", _call_codex_fosta_sang1)
+                elif cycle_mod10 == 6:
+                    special_codex_provider = ("codex_sang2", _call_codex_fosta_sang2)
                 elif cycle_mod10 == 10:
-                    special_sang_provider = ("codex_sang2", _call_codex_fosta_sang2)
+                    special_codex_provider = ("codex_manhqn", _call_codex_fosta_manhqn)
 
     rotated_secondaries = regular_secondaries[sec_idx:] + regular_secondaries[:sec_idx]
-    if special_sang_provider:
-        rotated_secondaries = [special_sang_provider] + rotated_secondaries
+    if special_codex_provider:
+        rotated_secondaries = [special_codex_provider] + rotated_secondaries
 
     if step % 2 == 0:
         return [("gemini", _call_gemini)] + rotated_secondaries
@@ -1013,6 +1643,7 @@ def _generate_ai_reply(
     sender_username: Optional[str],
     user_text: str,
     replied_thu_msg: Optional[str] = None,
+    image_ocr_text: Optional[str] = None,
 ) -> Optional[str]:
     if replied_thu_msg and replied_thu_msg.startswith(BOT_REPLY_PREFIX):
         compact_replied = _compact_history_text(replied_thu_msg, MAX_HISTORY_MSG_CHARS)
@@ -1023,18 +1654,24 @@ def _generate_ai_reply(
         ):
             _append_history(chat_id, "assistant", compact_replied)
 
-    formatted_user_msg = f"{sender_name} nói: {user_text}"
+    effective_user_text = user_text
+    if image_ocr_text:
+        effective_user_text = (
+            f"{user_text}\n\n[NỘI DUNG ĐỌC TỪ HÌNH ẢNH]:\n{image_ocr_text}"
+        )
+
+    formatted_user_msg = f"{sender_name} nói: {effective_user_text}"
     _append_history(chat_id, "user", formatted_user_msg)
     history = _get_history(chat_id)
 
     search_context = _perform_rotated_web_search(bot, user_text)
-    is_heavy = _is_complex_request(user_text, bool(search_context))
+    is_heavy = _is_complex_request(user_text, bool(search_context or image_ocr_text))
 
     today_str = datetime.datetime.now().strftime("%d/%m/%Y")
     effective_system_prompt = f"{SYSTEM_PROMPT}\nHôm nay là ngày {today_str}."
     if search_context:
         effective_system_prompt += (
-            f"\n\n[DỮ LIỆU TÌM KIẾM MỚI NHẤT]:\n{search_context}"
+            f"\n\n[DỮ LIỆU TRA CỨU MỚI NHẤT]:\n{search_context}"
         )
 
     ordered_providers = _build_interleaved_provider_chain()
@@ -1130,7 +1767,7 @@ def fallen(update: Update, context: CallbackContext):
 
 
 def _should_trigger_chatbot(context: CallbackContext, message) -> bool:
-    text = message.text or ""
+    text = (message.text or message.caption or "").strip()
     if not text:
         return False
 
@@ -1159,59 +1796,67 @@ def chatbot(update: Update, context: CallbackContext):
     if not message or not chat or not user or user.is_bot:
         return
 
+    # Chỉ hoạt động khi Chatbot đang bật trong nhóm
     if sql.is_fallen(chat.id):
         return
 
-    if message.text and not message.document:
-        if not _should_trigger_chatbot(context, message):
-            return
+    raw_text = (message.text or message.caption or "").strip()
+    if not raw_text or raw_text.startswith(("/", "!", "#")):
+        return
 
-        if not _check_ai_rate_limit(chat.id, user.id):
-            return
+    if not _should_trigger_chatbot(context, message):
+        return
 
-        context.bot.send_chat_action(chat.id, action="typing")
-        sender_name = _get_clean_telegram_name(user)
-        sender_username = getattr(user, "username", None)
+    if not _check_ai_rate_limit(chat.id, user.id):
+        return
 
-        replied_thu_msg = None
-        reply_msg = message.reply_to_message
-        if reply_msg and reply_msg.from_user:
-            bot_id = BOT_ID or context.bot.id
-            if reply_msg.from_user.id == bot_id:
-                replied_text = (reply_msg.text or "").strip()
-                if replied_text.startswith(BOT_REPLY_PREFIX):
-                    replied_thu_msg = replied_text
+    context.bot.send_chat_action(chat.id, action="typing")
+    sender_name = _get_clean_telegram_name(user)
+    sender_username = getattr(user, "username", None)
 
-        reply = _generate_ai_reply(
-            context.bot,
-            chat.id,
-            sender_name,
-            sender_username,
-            message.text,
-            replied_thu_msg=replied_thu_msg,
-        )
+    replied_thu_msg = None
+    reply_msg = message.reply_to_message
+    if reply_msg and reply_msg.from_user:
+        bot_id = BOT_ID or context.bot.id
+        if reply_msg.from_user.id == bot_id:
+            replied_text = (reply_msg.text or "").strip()
+            if replied_text.startswith(BOT_REPLY_PREFIX):
+                replied_thu_msg = replied_text
 
-        if reply:
-            try:
-                context.bot.send_message(
-                    chat_id=chat.id,
-                    text=reply,
-                    reply_to_message_id=message.message_id,
-                    skip_cleanup=True,
-                )
-            except BadRequest:
-                context.bot.send_message(
-                    chat_id=chat.id,
-                    text=reply,
-                    skip_cleanup=True,
-                )
+    # Đọc ảnh (nén tự động nếu nặng -> OCR/Vision sang Markdown) khi có ảnh đi kèm hoặc reply ảnh
+    image_ocr_text = _read_image_to_markdown_rotated(context.bot, message)
+
+    reply = _generate_ai_reply(
+        context.bot,
+        chat.id,
+        sender_name,
+        sender_username,
+        raw_text,
+        replied_thu_msg=replied_thu_msg,
+        image_ocr_text=image_ocr_text,
+    )
+
+    if reply:
+        try:
+            context.bot.send_message(
+                chat_id=chat.id,
+                text=reply,
+                reply_to_message_id=message.message_id,
+                skip_cleanup=True,
+            )
+        except BadRequest:
+            context.bot.send_message(
+                chat_id=chat.id,
+                text=reply,
+                skip_cleanup=True,
+            )
 
 
 __help__ = f"""
-*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — tự động tra cứu thông tin mới nhất trên Internet và nhớ ngữ cảnh cuộc trò chuyện:*
+*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — đọc hình ảnh sang văn bản/Markdown, tự động tra cứu Wikipedia & Internet, nhớ ngữ cảnh cuộc trò chuyện:*
 
  ❍ Khi nào Thư trả lời?
-   • Nhắc đến tên *"Thư"* trong tin nhắn.
+   • Nhắc đến tên *"Thư"* trong tin nhắn (hoặc kèm ảnh/reply ảnh).
    • Gắn thẻ `@{BOT_USERNAME}` trong tin nhắn.
    • Reply trực tiếp tin nhắn `[From Thư]` của bot.
 
@@ -1225,8 +1870,7 @@ CHATBOTK_HANDLER = CommandHandler("chatbot", fallen, run_async=True)
 ADD_CHAT_HANDLER = CallbackQueryHandler(fallenadd, pattern=r"add_chat", run_async=True)
 RM_CHAT_HANDLER = CallbackQueryHandler(fallenrm, pattern=r"rm_chat", run_async=True)
 CHATBOT_HANDLER = MessageHandler(
-    Filters.text
-    & (~Filters.regex(r"^#[^\s]+") & ~Filters.regex(r"^!") & ~Filters.regex(r"^\/")),
+    (Filters.text | Filters.caption) & ~Filters.update.edited_message,
     chatbot,
     run_async=True,
 )
