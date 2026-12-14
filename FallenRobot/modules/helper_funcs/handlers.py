@@ -7,7 +7,7 @@ from telegram import Update
 from telegram.ext import CommandHandler, Filters, MessageHandler, RegexHandler
 
 import FallenRobot.modules.sql.blacklistusers_sql as sql
-from FallenRobot import ALLOW_EXCL, DEMONS, DEV_USERS, DRAGONS, OWNER_ID, TIGERS, WOLVES
+from FallenRobot import ALLOW_EXCL, DEMONS, DEV_USERS, DRAGONS, LOGGER, OWNER_ID, TIGERS, WOLVES
 
 if ALLOW_EXCL:
     CMD_STARTERS = ("/", "!")
@@ -66,15 +66,18 @@ def _is_globally_blocked(update: Update) -> bool:
 
 
 def match_custom_filter(custom_filter, update: Update) -> bool:
-    """Kiểm tra filter nhóm/riêng an toàn trên PTB 13.15 (tránh lỗi supergroup & @botusername)."""
+    """Kiểm tra filter nhóm/riêng an toàn trên PTB 13.15."""
     if custom_filter is None:
         return True
-    if custom_filter is Filters.chat_type.groups:
-        chat = update.effective_chat
+
+    filter_name = getattr(custom_filter, "name", "") or repr(custom_filter)
+    chat = update.effective_chat
+
+    if "chat_type.groups" in filter_name or custom_filter is Filters.chat_type.groups:
         return bool(chat and chat.type in ("group", "supergroup"))
-    if custom_filter is Filters.chat_type.private:
-        chat = update.effective_chat
+    if "chat_type.private" in filter_name or custom_filter is Filters.chat_type.private:
         return bool(chat and chat.type == "private")
+
     try:
         return bool(custom_filter(update))
     except Exception:
@@ -93,9 +96,6 @@ class CustomCommandHandler(CommandHandler):
             return None
 
         if not self._allow_edit and update.edited_message:
-            return None
-
-        if _is_globally_blocked(update):
             return None
 
         message = update.effective_message
@@ -123,7 +123,14 @@ class CustomCommandHandler(CommandHandler):
         if bot_uname and target_bot != bot_uname:
             return None
 
+        if _is_globally_blocked(update):
+            LOGGER.info(f"[CMD_DEBUG] Bỏ qua lệnh /{cmd_name}: user bị block toàn cục.")
+            return None
+
         if not match_custom_filter(self._custom_filters, update):
+            LOGGER.info(
+                f"[CMD_DEBUG] Bỏ qua lệnh /{cmd_name}: không khớp filter {self._custom_filters} (chat_type={getattr(update.effective_chat, 'type', None)})."
+            )
             return None
 
         user_id = update.effective_user.id if update.effective_user else None
@@ -131,8 +138,10 @@ class CustomCommandHandler(CommandHandler):
             user_id = update.effective_chat.id
 
         if SpamChecker.check_user(user_id):
+            LOGGER.info(f"[CMD_DEBUG] Bỏ qua lệnh /{cmd_name}: user {user_id} chạm rate-limit.")
             return None
 
+        LOGGER.info(f"[CMD_DEBUG] Khớp lệnh /{cmd_name} -> chạy callback {self.callback.__name__}")
         return args, True
 
     def handle_update(self, update, dispatcher, check_result, context=None):
