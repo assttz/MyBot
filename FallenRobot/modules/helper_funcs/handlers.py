@@ -34,7 +34,7 @@ class AntiSpam:
         self.limiter = Limiter(self.rates)
 
     def check_user(self, user) -> bool:
-        """Trả về True nếu user bị giới hạn tần suất spam (tương thích cả pyrate-limiter 2.x & 3.x)."""
+        """Trả về True nếu user bị giới hạn tần suất spam."""
         if user is None or user in self.whitelist:
             return False
         try:
@@ -43,7 +43,6 @@ class AntiSpam:
         except BucketFullException:
             return True
         except Exception:
-            # Không bao giờ để lỗi nội bộ của rate-limiter làm khóa chết lệnh của người dùng
             return False
 
 
@@ -64,8 +63,10 @@ def _is_globally_blocked(update: Update) -> bool:
 
 class CustomCommandHandler(CommandHandler):
     def __init__(self, command, callback, admin_ok=False, allow_edit=False, **kwargs):
+        raw_filters = kwargs.pop("filters", None)
         super().__init__(command, callback, **kwargs)
         self._allow_edit = allow_edit
+        self._custom_filters = raw_filters
 
     def check_update(self, update):
         if not isinstance(update, Update) or not update.effective_message:
@@ -102,18 +103,29 @@ class CustomCommandHandler(CommandHandler):
         if bot_uname and target_bot != bot_uname:
             return None
 
+        # Kiểm tra filter nhóm/riêng trực tiếp và ổn định (tránh lỗi PTB 13.15 Filters.chat_type.groups)
+        if self._custom_filters is not None:
+            if self._custom_filters is Filters.chat_type.groups:
+                chat = update.effective_chat
+                if not chat or chat.type not in ("group", "supergroup"):
+                    return None
+            elif self._custom_filters is Filters.chat_type.private:
+                chat = update.effective_chat
+                if not chat or chat.type != "private":
+                    return None
+            else:
+                try:
+                    if not self._custom_filters(update):
+                        return None
+                except Exception:
+                    pass
+
         user_id = update.effective_user.id if update.effective_user else None
         if user_id == 1087968824 and update.effective_chat:
             user_id = update.effective_chat.id
 
         if SpamChecker.check_user(user_id):
             return None
-
-        if self.filters is not None:
-            filter_result = self.filters(update)
-            if not filter_result:
-                return None
-            return args, filter_result
 
         return args, True
 
