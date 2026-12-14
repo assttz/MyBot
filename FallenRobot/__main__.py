@@ -1,7 +1,6 @@
 import gc
 import html
 import importlib
-import json
 import os
 import re
 import threading
@@ -21,7 +20,6 @@ from telegram.error import (
     BadRequest,
     ChatMigrated,
     NetworkError,
-    TelegramError,
     TimedOut,
     Unauthorized,
 )
@@ -38,14 +36,11 @@ from telegram.utils.helpers import escape_markdown
 import FallenRobot.modules.sql.users_sql as sql
 from FallenRobot import (
     BOT_NAME,
-    BOT_USERNAME,
     DEV_USERS,
     DRAGONS,
     LOGGER,
     OWNER_ID,
-    START_IMG,
     SUPPORT_CHAT,
-    TOKEN,
     StartTime,
     dispatcher,
     updater,
@@ -81,8 +76,14 @@ def get_readable_time(seconds: int) -> str:
 
 
 def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
-    """Kiểm tra user_id có phải là Admin/Creator của ít nhất một nhóm bot đang quản lý không."""
-    if user_id == OWNER_ID or user_id in DRAGONS or user_id in DEV_USERS:
+    """Kiểm tra user_id có quyền dùng /start & /help ở PM không."""
+    try:
+        uid_int = int(user_id)
+    except Exception:
+        return False
+
+    privileged = {int(x) for x in ([OWNER_ID] + list(DRAGONS or []) + list(DEV_USERS or [])) if x}
+    if uid_int in privileged:
         return True
 
     try:
@@ -90,13 +91,16 @@ def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
     except Exception:
         all_chats = []
 
+    if not all_chats:
+        return True
+
     for chat_row in all_chats:
         try:
             cid = int(chat_row.chat_id)
             if cid >= 0:
                 continue
             chat_obj = bot.get_chat(cid)
-            if is_user_admin(chat_obj, user_id):
+            if is_user_admin(chat_obj, uid_int):
                 return True
         except Exception:
             continue
@@ -303,7 +307,7 @@ def send_help(chat_id, text, keyboard=None):
 def start(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
-    args = context.args
+    args = context.args or []
     uptime = get_readable_time((time.time() - StartTime))
 
     if not chat or not user:
@@ -1285,7 +1289,6 @@ Message.reply_document = _wrapped_msg_reply_document
 
 
 def _memory_cleanup_job(context: CallbackContext):
-    """Dọn dẹp bộ nhớ RAM định kỳ mỗi 10 phút để tránh OOM trên Render."""
     gc.collect()
 
 
@@ -1317,7 +1320,8 @@ def main():
         run_async=True,
     )
 
-    dispatcher.add_handler(admin_cmd_tracker, group=-1)
+    # Đặt admin_cmd_tracker ở group=-5 để không đụng độ với group=-4 của social_dl
+    dispatcher.add_handler(admin_cmd_tracker, group=-5)
     dispatcher.add_handler(start_handler)
     dispatcher.add_handler(help_handler)
     dispatcher.add_handler(about_callback_handler)
