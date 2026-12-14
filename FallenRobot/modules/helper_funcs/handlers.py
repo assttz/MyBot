@@ -13,14 +13,18 @@ else:
 
 class AntiSpam:
     def __init__(self):
-        self.whitelist = (
-            [OWNER_ID]
-            + (DEV_USERS or [])
-            + (DRAGONS or [])
-            + (WOLVES or [])
-            + (DEMONS or [])
-            + (TIGERS or [])
-        )
+        self.whitelist = {
+            x
+            for x in (
+                [OWNER_ID]
+                + (DEV_USERS or [])
+                + (DRAGONS or [])
+                + (WOLVES or [])
+                + (DEMONS or [])
+                + (TIGERS or [])
+            )
+            if x is not None
+        }
         Duration.CUSTOM = 15
         self.sec_limit = Rate(6, Duration.CUSTOM)
         self.min_limit = Rate(20, Duration.MINUTE)
@@ -29,15 +33,18 @@ class AntiSpam:
         self.rates = [self.sec_limit, self.min_limit, self.hour_limit, self.daily_limit]
         self.limiter = Limiter(self.rates)
 
-    def check_user(self, user):
-        """Trả về True nếu user bị giới hạn tần suất spam."""
-        if user in self.whitelist:
+    def check_user(self, user) -> bool:
+        """Trả về True nếu user bị giới hạn tần suất spam (tương thích cả pyrate-limiter 2.x & 3.x)."""
+        if user is None or user in self.whitelist:
             return False
         try:
-            self.limiter.try_acquire(user)
+            self.limiter.try_acquire(str(user))
             return False
         except BucketFullException:
             return True
+        except Exception:
+            # Không bao giờ để lỗi nội bộ của rate-limiter làm khóa chết lệnh của người dùng
+            return False
 
 
 SpamChecker = AntiSpam()
@@ -58,45 +65,57 @@ def _is_globally_blocked(update: Update) -> bool:
 class CustomCommandHandler(CommandHandler):
     def __init__(self, command, callback, admin_ok=False, allow_edit=False, **kwargs):
         super().__init__(command, callback, **kwargs)
-
-        if allow_edit is False:
-            self.filters &= ~(
-                Filters.update.edited_message | Filters.update.edited_channel_post
-            )
+        self._allow_edit = allow_edit
 
     def check_update(self, update):
-        if isinstance(update, Update) and update.effective_message:
-            if _is_globally_blocked(update):
-                return False
+        if not isinstance(update, Update) or not update.effective_message:
+            return None
 
-            message = update.effective_message
-            try:
-                user_id = update.effective_user.id
-            except Exception:
-                user_id = None
+        if not self._allow_edit and update.edited_message:
+            return None
 
-            if message.text and len(message.text) > 1:
-                fst_word = message.text.split(None, 1)[0]
-                if len(fst_word) > 1 and any(
-                    fst_word.startswith(start) for start in CMD_STARTERS
-                ):
-                    args = message.text.split()[1:]
-                    command = fst_word[1:].split("@")
-                    command.append(message.bot.username)
-                    if user_id == 1087968824:
-                        user_id = update.effective_chat.id
-                    if not (
-                        command[0].lower() in self.command
-                        and command[1].lower() == message.bot.username.lower()
-                    ):
-                        return None
-                    if SpamChecker.check_user(user_id):
-                        return None
-                    filter_result = self.filters(update)
-                    if filter_result:
-                        return args, filter_result
-                    else:
-                        return False
+        if _is_globally_blocked(update):
+            return None
+
+        message = update.effective_message
+        if not message.text or len(message.text) < 2:
+            return None
+
+        fst_word = message.text.split(None, 1)[0]
+        if len(fst_word) < 2 or not any(
+            fst_word.startswith(start) for start in CMD_STARTERS
+        ):
+            return None
+
+        args = message.text.split()[1:]
+        command_parts = fst_word[1:].split("@")
+        cmd_name = command_parts[0].lower()
+        target_bot = (
+            command_parts[1].lower()
+            if len(command_parts) > 1 and command_parts[1]
+            else (message.bot.username or "").lower()
+        )
+        bot_uname = (message.bot.username or "").lower()
+
+        if cmd_name not in self.command:
+            return None
+        if bot_uname and target_bot != bot_uname:
+            return None
+
+        user_id = update.effective_user.id if update.effective_user else None
+        if user_id == 1087968824 and update.effective_chat:
+            user_id = update.effective_chat.id
+
+        if SpamChecker.check_user(user_id):
+            return None
+
+        if self.filters is not None:
+            filter_result = self.filters(update)
+            if not filter_result:
+                return None
+            return args, filter_result
+
+        return args, True
 
     def handle_update(self, update, dispatcher, check_result, context=None):
         if context:
@@ -128,13 +147,13 @@ class CustomRegexHandler(RegexHandler):
 class CustomMessageHandler(MessageHandler):
     def __init__(self, filters, callback, friendly="", allow_edit=False, **kwargs):
         super().__init__(filters, callback, **kwargs)
-        if allow_edit is False:
-            self.filters &= ~(
-                Filters.update.edited_message | Filters.update.edited_channel_post
-            )
+        self._allow_edit = allow_edit
 
     def check_update(self, update):
-        if isinstance(update, Update) and update.effective_message:
-            if _is_globally_blocked(update):
-                return None
-            return self.filters(update)
+        if not isinstance(update, Update) or not update.effective_message:
+            return None
+        if not self._allow_edit and update.edited_message:
+            return None
+        if _is_globally_blocked(update):
+            return None
+        return self.filters(update)
