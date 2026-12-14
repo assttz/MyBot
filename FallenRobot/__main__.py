@@ -7,6 +7,7 @@ import re
 import threading
 import time
 import traceback
+from typing import Tuple
 
 from telegram import (
     Bot,
