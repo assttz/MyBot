@@ -1,3 +1,4 @@
+from functools import wraps
 from math import ceil
 from typing import Dict, List
 from uuid import uuid4
@@ -13,7 +14,7 @@ from telegram import (
 )
 from telegram.error import TelegramError
 
-from FallenRobot import NO_LOAD
+from FallenRobot import NO_LOAD, OWNER_ID
 
 
 class EqInlineKeyboardButton(InlineKeyboardButton):
@@ -38,10 +39,10 @@ def split_message(msg: str) -> List[str]:
         if len(small_msg) + len(line) < MAX_MESSAGE_LENGTH:
             small_msg += line
         else:
-            result.append(small_msg)
+            if small_msg:
+                result.append(small_msg)
             small_msg = line
-    else:
-        # Else statement at the end of the for loop, so append the leftover string.
+    if small_msg:
         result.append(small_msg)
 
     return result
@@ -73,18 +74,14 @@ def paginate_modules(page_n: int, module_dict: Dict, prefix, chat=None) -> List:
             ]
         )
 
-    pairs = [modules[i * 3 : (i + 1) * 3] for i in range((len(modules) + 3 - 1) // 3)]
+    pairs = [modules[i * 3 : (i + 1) * 3] for i in range((len(modules) + 2) // 3)]
+    if not pairs:
+        return [[EqInlineKeyboardButton("• ʙᴀᴄᴋ •", callback_data="fallen_back")]]
 
-    round_num = len(modules) / 3
-    calc = len(modules) - round(round_num)
-    if calc in [1, 2]:
-        pairs.append((modules[-1],))
-
-    max_num_pages = ceil(len(pairs) / 4)
+    max_num_pages = max(1, ceil(len(pairs) / 4))
     modulo_page = page_n % max_num_pages
 
-    # can only have a certain amount of buttons side by side
-    if len(pairs) > 3:
+    if len(pairs) > 4:
         pairs = pairs[modulo_page * 4 : 4 * (modulo_page + 1)] + [
             (
                 EqInlineKeyboardButton(
@@ -96,7 +93,6 @@ def paginate_modules(page_n: int, module_dict: Dict, prefix, chat=None) -> List:
                 ),
             )
         ]
-
     else:
         pairs += [[EqInlineKeyboardButton("• ʙᴀᴄᴋ •", callback_data="fallen_back")]]
 
@@ -138,7 +134,7 @@ def send_to_list(
             else:
                 bot.send_message(user_id, message)
         except TelegramError:
-            pass  # ignore users who fail
+            pass
 
 
 def build_keyboard(buttons):
@@ -182,8 +178,7 @@ def user_bot_owner(func):
         user = update.effective_user
         if user and user.id == OWNER_ID:
             return func(bot, update, *args, **kwargs)
-        else:
-            pass
+        return None
 
     return is_user_bot_owner
 
