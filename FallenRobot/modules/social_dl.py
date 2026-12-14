@@ -29,11 +29,11 @@ RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY", "").strip()
 RAPIDAPI_HOST = os.environ.get("RAPIDAPI_HOST", "").strip()
 
 MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024  # Giới hạn 48MB (dưới ngưỡng 50MB của Telegram)
-DL_USER_COOLDOWN = 5.0
-_DL_SEMAPHORE = threading.Semaphore(2)
+DL_USER_COOLDOWN = 4.0
+_DL_SEMAPHORE = threading.Semaphore(3)
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=24, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
@@ -130,12 +130,17 @@ def _report_dl_api_error(bot, provider: str, detail: str):
         _LAST_ERR_TS[key] = now
 
     msg = (
-        f"⚠️ <b>CẢNH BÁO LỖI API — MODULE TẢI VIDEO (SOCIAL DL)</b>\n\n"
+        f"⚠️ <b>CẢNH BÁO LỖI — MODULE TỰ ĐỘNG TẢI MEDIA (SOCIAL DL)</b>\n\n"
         f"• <b>Nguồn API:</b> {html.escape(provider)}\n"
         f"• <b>Chi tiết:</b> <code>{html.escape((detail or '')[:260])}</code>"
     )
     try:
-        bot.send_message(chat_id=int(OWNER_ID), text=msg, parse_mode=ParseMode.HTML)
+        bot.send_message(
+            chat_id=int(OWNER_ID),
+            text=msg,
+            parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
+        )
     except Exception:
         pass
 
@@ -158,10 +163,11 @@ def _check_user_dl_cooldown(chat_id: int, user_id: int) -> bool:
 # NHẬN DIỆN & MỞ RỘNG LINK MẠNG XÃ HỘI
 # ==============================================================================
 SUPPORTED_URL_REGEX = re.compile(
-    r"(https?://(?:www\.|m\.|vm\.|vt\.|v\.|t\.|open\.|music\.|mobile\.|l\.)?"
-    r"(?:tiktok\.com|douyin\.com|twitter\.com|x\.com|instagram\.com|instagr\.am|"
-    r"facebook\.com|fb\.watch|fb\.com|reddit\.com|redd\.it|threads\.net|threads\.com|"
-    r"capcut\.com|soundcloud\.com|spotify\.com)/[^\s<>\"']+)",
+    r"(https?://(?:[a-z0-9-]+\.)*"
+    r"(?:tiktok\.com|douyin\.com|iesdouyin\.com|twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|"
+    r"instagram\.com|instagr\.am|ddinstagram\.com|facebook\.com|fb\.watch|fb\.com|"
+    r"reddit\.com|redd\.it|threads\.net|threads\.com|capcut\.com|soundcloud\.com|spotify\.com)"
+    r"/[^\s<>\"']+)",
     flags=re.IGNORECASE,
 )
 
@@ -179,6 +185,8 @@ _TRACKING_PARAMS = {
     "is_from_webapp",
     "sender_device",
     "share_app_id",
+    "tt_from",
+    "u_code",
 }
 
 
@@ -202,7 +210,7 @@ def _detect_platform(url: str) -> str:
     u = url.lower()
     if "tiktok.com" in u:
         return "TikTok"
-    if "douyin.com" in u:
+    if "douyin.com" in u or "iesdouyin.com" in u:
         return "Douyin"
     if "x.com" in u or "twitter.com" in u:
         return "X (Twitter)"
@@ -224,9 +232,9 @@ def _detect_platform(url: str) -> str:
 
 
 def _expand_short_url(url: str) -> str:
-    """Bung các link rút gọn (vt.tiktok.com, vm.tiktok.com, v.douyin.com, fb.watch, redd.it) sang link đầy đủ."""
+    """Bung các link rút gọn (vt.tiktok.com, vm.tiktok.com, v.douyin.com, fb.watch, redd.it, share/...) sang link đầy đủ."""
     if not re.search(
-        r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|fb\.watch|redd\.it|instagr\.am",
+        r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|fb\.watch|redd\.it|instagr\.am|/share/",
         url,
         flags=re.IGNORECASE,
     ):
@@ -279,15 +287,18 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
             timeout=35,
         )
         if resp.status_code != 200:
-            _report_dl_api_error(bot, "Cobalt API", f"HTTP {resp.status_code}: {resp.text[:140]}")
+            _report_dl_api_error(bot, "Cobalt API", f"HTTP {resp.status_code}: {resp.text[:160]}")
             return None
 
         data = resp.json()
         status = data.get("status")
         if status in ("tunnel", "redirect", "stream") and data.get("url"):
+            media_url = data["url"]
+            if media_url.startswith("/"):
+                media_url = f"{COBALT_API_URL}{media_url}"
             return {
                 "media_type": "audio" if is_audio_only else "video",
-                "urls": [data["url"]],
+                "urls": [media_url],
                 "caption": "",
                 "author": "",
                 "title": data.get("filename", ""),
@@ -296,7 +307,11 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
             }
         if status == "picker" and data.get("picker"):
             items = data["picker"]
-            photo_urls = [x["url"] for x in items if x.get("type") == "photo" and x.get("url")]
+            photo_urls = []
+            for x in items:
+                if x.get("type") == "photo" and x.get("url"):
+                    u = x["url"]
+                    photo_urls.append(f"{COBALT_API_URL}{u}" if u.startswith("/") else u)
             if photo_urls:
                 return {
                     "media_type": "photos",
@@ -308,6 +323,8 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
                 }
             first_vid = next((x["url"] for x in items if x.get("url")), None)
             if first_vid:
+                if first_vid.startswith("/"):
+                    first_vid = f"{COBALT_API_URL}{first_vid}"
                 return {
                     "media_type": "video",
                     "urls": [first_vid],
@@ -317,58 +334,69 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
                     "platform": platform,
                     "force_stream": True,
                 }
-        LOGGER.info(f"[SocialDL] Cobalt trả về status={status} cho {url}: {str(data)[:160]}")
+        LOGGER.info(f"[SocialDL] Cobalt trả về status={status} cho {url}: {str(data)[:180]}")
     except Exception as exc:
         _report_dl_api_error(bot, "Cobalt API", str(exc))
     return None
 
 
 def _resolve_tiktok_or_douyin_tikwm(url: str, platform: str) -> Optional[dict]:
-    """Lấy video MP4 không logo hoặc album ảnh + caption TikTok/Douyin qua TikWM."""
-    try:
-        resp = _HTTP_SESSION.post(
-            "https://www.tikwm.com/api/",
-            data={"url": url, "hd": 1},
-            headers={"User-Agent": _DEFAULT_UA},
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            LOGGER.warning(f"[SocialDL] TikWM HTTP {resp.status_code} cho {url}")
-            return None
-        res = resp.json()
-        if res.get("code") != 0 or not res.get("data"):
-            LOGGER.info(f"[SocialDL] TikWM không hỗ trợ link {url}: {res.get('msg')}")
-            return None
+    """Lấy video MP4 không logo hoặc album ảnh + caption TikTok/Douyin qua TikWM (POST + GET fallback)."""
+    for method in ("POST", "GET"):
+        try:
+            if method == "POST":
+                resp = _HTTP_SESSION.post(
+                    "https://www.tikwm.com/api/",
+                    data={"url": url, "hd": 1},
+                    headers={"User-Agent": _DEFAULT_UA},
+                    timeout=15,
+                )
+            else:
+                resp = _HTTP_SESSION.get(
+                    "https://www.tikwm.com/api/",
+                    params={"url": url, "hd": 1},
+                    headers={"User-Agent": _DEFAULT_UA},
+                    timeout=15,
+                )
+            if resp.status_code != 200:
+                continue
+            res = resp.json()
+            if res.get("code") != 0 or not res.get("data"):
+                continue
 
-        d = res["data"]
-        author = (d.get("author") or {}).get("nickname") or (d.get("author") or {}).get("unique_id") or ""
-        caption = (d.get("title") or "").strip()
+            d = res["data"]
+            author = (
+                (d.get("author") or {}).get("nickname")
+                or (d.get("author") or {}).get("unique_id")
+                or ""
+            )
+            caption = (d.get("title") or "").strip()
 
-        images = d.get("images")
-        if isinstance(images, list) and images:
-            return {
-                "media_type": "photos",
-                "urls": images[:10],
-                "caption": caption,
-                "author": author,
-                "title": "",
-                "platform": platform,
-            }
+            images = d.get("images")
+            if isinstance(images, list) and images:
+                return {
+                    "media_type": "photos",
+                    "urls": images[:10],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": platform,
+                }
 
-        video_url = d.get("play") or d.get("hdplay") or d.get("wmplay")
-        if video_url:
-            if video_url.startswith("/"):
-                video_url = f"https://www.tikwm.com{video_url}"
-            return {
-                "media_type": "video",
-                "urls": [video_url],
-                "caption": caption,
-                "author": author,
-                "title": "",
-                "platform": platform,
-            }
-    except Exception as exc:
-        LOGGER.warning(f"[SocialDL] Lỗi TikWM: {exc}")
+            video_url = d.get("play") or d.get("hdplay") or d.get("wmplay")
+            if video_url:
+                if video_url.startswith("/"):
+                    video_url = f"https://www.tikwm.com{video_url}"
+                return {
+                    "media_type": "video",
+                    "urls": [video_url],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": platform,
+                }
+        except Exception as exc:
+            LOGGER.warning(f"[SocialDL] Lỗi TikWM ({method}): {exc}")
     return None
 
 
@@ -891,11 +919,9 @@ def _send_resolved_media(
 
 
 # ==============================================================================
-# XỬ LÝ TIN NHẮN TỰ ĐỘNG & LỆNH QUẢN TRỊ /autodl, /dl
+# XỬ LÝ TỰ ĐỘNG TẢI LINK MẠNG XÃ HỘI TRONG NHÓM & LỆNH QUẢN TRỊ /autodl
 # ==============================================================================
-def _process_social_link_message(
-    update: Update, context: CallbackContext, manual_mode: bool = False
-):
+def auto_social_download_handler(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
     message = update.effective_message
@@ -903,22 +929,18 @@ def _process_social_link_message(
     if not chat or not user or not message or user.is_bot:
         return
 
-    if not manual_mode:
-        if chat.type not in ("group", "supergroup"):
-            return
-        if not is_autodl_enabled(chat.id):
-            return
+    if chat.type not in ("group", "supergroup"):
+        return
 
-    text = message.text or message.caption or ""
-    if not text and message.reply_to_message:
-        text = message.reply_to_message.text or message.reply_to_message.caption or ""
+    text = (message.text or message.caption or "").strip()
+    if not text or text.startswith(("/", "!")):
+        return
+
+    if not is_autodl_enabled(chat.id):
+        return
 
     match = SUPPORTED_URL_REGEX.search(text)
     if not match:
-        if manual_mode:
-            message.reply_text(
-                "Vui lòng gửi kèm (hoặc reply) một link hợp lệ từ TikTok, Douyin, X, Instagram, Facebook, Reddit, Threads, CapCut, SoundCloud hoặc Spotify."
-            )
         return
 
     target_url = match.group(1).rstrip(".,;:!?)\"'")
@@ -927,12 +949,10 @@ def _process_social_link_message(
         f"[SocialDL] Phát hiện link {platform} từ user {user.id} trong chat {chat.id}: {target_url}"
     )
 
-    if not manual_mode and not _check_user_dl_cooldown(chat.id, user.id):
+    if not _check_user_dl_cooldown(chat.id, user.id):
         return
 
     if not _DL_SEMAPHORE.acquire(blocking=False):
-        if manual_mode:
-            message.reply_text("Hệ thống đang xử lý lượt tải khác, vui lòng thử lại sau vài giây.")
         return
 
     try:
@@ -944,15 +964,9 @@ def _process_social_link_message(
         resolved = _resolve_social_media(context.bot, target_url, platform)
         if not resolved:
             LOGGER.warning(f"[SocialDL] Không trích xuất được media cho link: {target_url}")
-            if manual_mode:
-                message.reply_text(
-                    f"❌ Không thể tải media từ link {platform} này (bài viết riêng tư, đã xóa hoặc API tạm gián đoạn)."
-                )
             return
 
-        extra_note = SUPPORTED_URL_REGEX.sub("", text)
-        extra_note = re.sub(r"^[!/]dl(?:@\w+)?\s*", "", extra_note, flags=re.IGNORECASE).strip()
-
+        extra_note = SUPPORTED_URL_REGEX.sub("", text).strip()
         sender_name = user.full_name or user.first_name or str(user.id)
         sender_mention = mention_html(user.id, html.escape(sender_name))
 
@@ -996,18 +1010,8 @@ def _process_social_link_message(
                 )
             except Exception:
                 pass
-        elif manual_mode:
-            message.reply_text("❌ Đã lấy được dữ liệu nhưng file vượt quá 48MB hoặc Telegram từ chối gửi.")
     finally:
         _DL_SEMAPHORE.release()
-
-
-def auto_social_download_handler(update: Update, context: CallbackContext):
-    _process_social_link_message(update, context, manual_mode=False)
-
-
-def manual_social_download_command(update: Update, context: CallbackContext):
-    _process_social_link_message(update, context, manual_mode=True)
 
 
 @user_admin
@@ -1025,8 +1029,7 @@ def autodl_toggle_command(update: Update, context: CallbackContext):
         message.reply_text(
             f"📥 <b>Tự động tải video/nhạc từ link mạng xã hội:</b> {status}\n"
             f"• Hỗ trợ: TikTok, Douyin, X (Twitter), Instagram Reels, Facebook Reels, Reddit, Threads, CapCut, SoundCloud, Spotify.\n"
-            f"• Cú pháp: <code>/autodl on</code> hoặc <code>/autodl off</code>\n"
-            f"• Tải thủ công: <code>/dl &lt;link&gt;</code>",
+            f"• Cú pháp: <code>/autodl on</code> hoặc <code>/autodl off</code>",
             parse_mode=ParseMode.HTML,
         )
         return
@@ -1054,11 +1057,10 @@ def autodl_toggle_command(update: Update, context: CallbackContext):
 __mod_name__ = "Tải Media"
 
 __help__ = """
-*Tự động tải video, album ảnh và nhạc kèm caption khi gửi link vào nhóm (mặc định bật):*
+*Tự động tải video, album ảnh và nhạc kèm caption khi gửi link vào nhóm (mặc định bật, không cần dùng lệnh):*
 
  ❍ *Nền tảng hỗ trợ:* TikTok, Douyin, X (Twitter), Instagram Reels, Facebook Reels, Reddit, Threads, CapCut, SoundCloud, Spotify.
- ❍ Khi thành viên gửi link, bot tự động xóa tin nhắn link gốc và gửi trực tiếp video/ảnh/nhạc kèm caption gốc.
- ❍ /dl <link>*:* Tải thủ công video/ảnh/nhạc từ đường dẫn (hoặc reply tin nhắn chứa link).
+ ❍ Khi thành viên gửi link vào nhóm, bot tự động nhận diện, xóa tin nhắn link gốc và gửi trực tiếp video/ảnh/nhạc kèm caption gốc.
 
 *Chỉ dành cho Quản trị viên:*
  ❍ /autodl <on/off>*:* Bật hoặc tắt tính năng tự động tải link trong nhóm.
@@ -1067,17 +1069,13 @@ __help__ = """
 AUTODL_CMD_HANDLER = CommandHandler(
     "autodl", autodl_toggle_command, filters=Filters.chat_type.groups, run_async=True
 )
-MANUAL_DL_HANDLER = CommandHandler(
-    "dl", manual_social_download_command, run_async=True
-)
 AUTODL_MSG_HANDLER = MessageHandler(
-    (Filters.text | Filters.caption) & ~Filters.command & Filters.chat_type.groups,
+    Filters.all & ~Filters.status_update & Filters.chat_type.groups,
     auto_social_download_handler,
     run_async=True,
 )
 
 dispatcher.add_handler(AUTODL_CMD_HANDLER)
-dispatcher.add_handler(MANUAL_DL_HANDLER)
-dispatcher.add_handler(AUTODL_MSG_HANDLER, group=1)
+dispatcher.add_handler(AUTODL_MSG_HANDLER, group=0)
 
-__handlers__ = [AUTODL_CMD_HANDLER, MANUAL_DL_HANDLER, AUTODL_MSG_HANDLER]
+__handlers__ = [AUTODL_CMD_HANDLER, AUTODL_MSG_HANDLER]
