@@ -65,6 +65,22 @@ def _is_globally_blocked(update: Update) -> bool:
         return False
 
 
+def match_custom_filter(custom_filter, update: Update) -> bool:
+    """Kiểm tra filter nhóm/riêng an toàn trên PTB 13.15 (tránh lỗi supergroup & @botusername)."""
+    if custom_filter is None:
+        return True
+    if custom_filter is Filters.chat_type.groups:
+        chat = update.effective_chat
+        return bool(chat and chat.type in ("group", "supergroup"))
+    if custom_filter is Filters.chat_type.private:
+        chat = update.effective_chat
+        return bool(chat and chat.type == "private")
+    try:
+        return bool(custom_filter(update))
+    except Exception:
+        return True
+
+
 class CustomCommandHandler(CommandHandler):
     def __init__(self, command, callback, admin_ok=False, allow_edit=False, **kwargs):
         raw_filters = kwargs.pop("filters", None)
@@ -107,22 +123,8 @@ class CustomCommandHandler(CommandHandler):
         if bot_uname and target_bot != bot_uname:
             return None
 
-        # Kiểm tra filter nhóm / chat riêng trực tiếp (khắc phục lỗi Filters.chat_type.groups trên PTB 13.15)
-        if self._custom_filters is not None:
-            if self._custom_filters is Filters.chat_type.groups:
-                chat = update.effective_chat
-                if not chat or chat.type not in ("group", "supergroup"):
-                    return None
-            elif self._custom_filters is Filters.chat_type.private:
-                chat = update.effective_chat
-                if not chat or chat.type != "private":
-                    return None
-            else:
-                try:
-                    if not self._custom_filters(update):
-                        return None
-                except Exception:
-                    pass
+        if not match_custom_filter(self._custom_filters, update):
+            return None
 
         user_id = update.effective_user.id if update.effective_user else None
         if user_id == 1087968824 and update.effective_chat:
@@ -175,8 +177,7 @@ class CustomMessageHandler(MessageHandler):
         return self.filters(update)
 
 
-# Tự động ánh xạ toàn bộ import `from telegram.ext import CommandHandler / MessageHandler / RegexHandler`
-# sang các Custom*Handler đã sửa lỗi ngay khi handlers.py được nạp
+# Đồng bộ lớp CommandHandler / MessageHandler / RegexHandler trên toàn bộ telegram.ext
 tg.CommandHandler = CustomCommandHandler
 tg.MessageHandler = CustomMessageHandler
 tg.RegexHandler = CustomRegexHandler
