@@ -37,7 +37,7 @@ from FallenRobot.modules.helper_funcs.chat_status import user_admin, user_admin_
 from FallenRobot.modules.log_channel import gloggable
 
 # ==============================================================================
-# CẤU HÌNH API KEYS (ƯU TIÊN BIẾN MÔI TRƯỜNG RENDER, FALLBACK KEY MẶC ĐỊNH)
+# CẤU HÌNH API KEYS TỪ BIẾN MÔI TRƯỜNG RENDER (ENVIRONMENT VARIABLES)
 # ==============================================================================
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
@@ -49,85 +49,37 @@ GITHUB_MODELS_KEY = (
 CLOUDFLARE_API_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
 CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 
-ZAI_API_KEY = (
-    os.environ.get("ZAI_API_KEY", "").strip()
-    or "5fdcac4d0101409eb492cbccd3d39269.jMOtg6jOWhA30SUm"
-)
-KILO_API_KEY = (
-    os.environ.get("KILO_API_KEY", "").strip()
-    or "kilo_pat_cLgt7IH0h4TM45-BzRCX2tAwmqp1dyL52-t_Eq5exkQXeiwmA"
-)
+ZAI_API_KEY = os.environ.get("ZAI_API_KEY", "").strip()
+KILO_API_KEY = os.environ.get("KILO_API_KEY", "").strip()
 KILO_EXPIRY_DATE = datetime.date(2027, 12, 13)
 
 CODEX_FOSTA_BASE_URL = (
     os.environ.get("CODEX_FOSTA_BASE_URL", "").strip().rstrip("/")
     or "https://codex.fosta.app/v1"
 )
-CODEX_FOSTA_TANH_KEY = (
-    os.environ.get("CODEX_FOSTA_TANH_KEY", "").strip()
-    or "sk-00eab046c62fd5b2-v0abh56ud52omn57-42c4e2c3"
-)
-CODEX_FOSTA_SANG1_KEY = (
-    os.environ.get("CODEX_FOSTA_SANG1_KEY", "").strip()
-    or "sk-00eab046c62fd5b2-vk1ts5cb5bfw1bst-24d5ba1d"
-)
-CODEX_FOSTA_SANG2_KEY = (
-    os.environ.get("CODEX_FOSTA_SANG2_KEY", "").strip()
-    or "sk-00eab046c62fd5b2-g2hxedlyq7epo43y-80b54fac"
-)
-CODEX_FOSTA_MANHQN_KEY = (
-    os.environ.get("CODEX_FOSTA_MANHQN_KEY", "").strip()
-    or "sk-00eab046c62fd5b2-v3n923xykkmtuauy-a0f2ef33"
-)
+CODEX_FOSTA_TANH_KEY = os.environ.get("CODEX_FOSTA_TANH_KEY", "").strip()
+CODEX_FOSTA_SANG1_KEY = os.environ.get("CODEX_FOSTA_SANG1_KEY", "").strip()
+CODEX_FOSTA_SANG2_KEY = os.environ.get("CODEX_FOSTA_SANG2_KEY", "").strip()
+CODEX_FOSTA_MANHQN_KEY = os.environ.get("CODEX_FOSTA_MANHQN_KEY", "").strip()
 
 # API Keys Đọc hình ảnh (OCR / Vision-to-Markdown)
-NUTRIENT_API_KEY = (
-    os.environ.get("NUTRIENT_API_KEY", "").strip()
-    or "pdf_live_nYhcOuZefukS9DWZhOzdysfiydVZeGMHFtWrafKvSOT"
-)
-LLAMAINDEX_API_KEY = (
-    os.environ.get("LLAMAINDEX_API_KEY", "").strip()
-    or "llx-QCQH5hHXbch15KF7MiIAD2kKeVByhQNBFoUnkWV0KCff5wLy"
-)
-OCR_SPACE_API_KEY = (
-    os.environ.get("OCR_SPACE_API_KEY", "").strip()
-    or "K8354588852083588957"
-)
-NINJAS_API_KEY = (
-    os.environ.get("NINJAS_API_KEY", "").strip()
-    or "1PkkzsPhv3nLRmb6pfZ8lICBYC23cXCTDNvCWM3a"
-)
+NUTRIENT_API_KEY = os.environ.get("NUTRIENT_API_KEY", "").strip()
+LLAMAINDEX_API_KEY = os.environ.get("LLAMAINDEX_API_KEY", "").strip()
+OCR_SPACE_API_KEY = os.environ.get("OCR_SPACE_API_KEY", "").strip()
+NINJAS_API_KEY = os.environ.get("NINJAS_API_KEY", "").strip()
 
 # API Keys Nén / Giảm dung lượng ảnh khi ảnh nặng (> 950 KB)
-TINIFY_API_KEY = (
-    os.environ.get("TINIFY_API_KEY", "").strip()
-    or "8jDC43yyQR2Jr5TX8gzjP3sGk8h87H0F"
-)
-IMAGEKIT_ID = os.environ.get("IMAGEKIT_ID", "").strip() or "assttz"
-IMAGEKIT_ENDPOINT = (
-    os.environ.get("IMAGEKIT_ENDPOINT", "").strip().rstrip("/")
-    or "https://ik.imagekit.io/assttz"
-)
-IMAGEKIT_PUBLIC_KEY = (
-    os.environ.get("IMAGEKIT_PUBLIC_KEY", "").strip()
-    or "public_8PIe8kXubzYhG4tW7jU63+Tky3k="
-)
-IMAGEKIT_PRIVATE_KEY = (
-    os.environ.get("IMAGEKIT_PRIVATE_KEY", "").strip()
-    or "private_6FxqM7uh9HD4nyHtCYQFioV8T4E="
-)
-CLOUDINARY_CLOUD_NAME = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip() or "dr9clnl9"
-CLOUDINARY_API_KEY = os.environ.get("CLOUDINARY_API_KEY", "").strip() or "262941624922328"
-CLOUDINARY_API_SECRET = (
-    os.environ.get("CLOUDINARY_API_SECRET", "").strip()
-    or "dLiHoyPQ0e9oeIHGx80Okox0Bxk"
-)
+TINIFY_API_KEY = os.environ.get("TINIFY_API_KEY", "").strip()
+IMAGEKIT_ID = os.environ.get("IMAGEKIT_ID", "").strip()
+IMAGEKIT_ENDPOINT = os.environ.get("IMAGEKIT_ENDPOINT", "").strip().rstrip("/")
+IMAGEKIT_PUBLIC_KEY = os.environ.get("IMAGEKIT_PUBLIC_KEY", "").strip()
+IMAGEKIT_PRIVATE_KEY = os.environ.get("IMAGEKIT_PRIVATE_KEY", "").strip()
+CLOUDINARY_CLOUD_NAME = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip()
+CLOUDINARY_API_KEY = os.environ.get("CLOUDINARY_API_KEY", "").strip()
+CLOUDINARY_API_SECRET = os.environ.get("CLOUDINARY_API_SECRET", "").strip()
 
 # API Keys Tìm kiếm & Tra cứu thông tin mở rộng
-VIRUSTOTAL_API_KEY = (
-    os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
-    or "9c86f36f3562dc8879a6e37486215adfb41227a681c96ccc330ea244b0da3404"
-)
+VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
 EXA_API_KEY = os.environ.get("EXA_API_KEY", "").strip()
 SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY", "").strip()
@@ -245,7 +197,6 @@ AI_USER_COOLDOWN_SEC = 5.0
 AI_CHAT_MAX_PER_MIN = 15
 MAX_AI_USER_CACHE = 5000
 
-# Bộ đếm xoay vòng toàn cục cho từng nhóm công dụng API
 TURN_LOCK = threading.Lock()
 ROTATION_STEP_INDEX = 0
 SECONDARY_PROVIDER_INDEX = 0
@@ -466,7 +417,6 @@ def _compress_heavy_image_if_needed(bot, img_bytes: bytes) -> bytes:
         if err and not err.startswith("Thiếu "):
             _report_api_error_to_owner(bot, label, err)
 
-    # Fallback nén nhẹ nội bộ bằng Pillow nếu cả 3 API đều lỗi
     try:
         from PIL import Image
 
@@ -1796,15 +1746,15 @@ def chatbot(update: Update, context: CallbackContext):
     if not message or not chat or not user or user.is_bot:
         return
 
-    # Chỉ hoạt động khi Chatbot đang bật trong nhóm
-    if sql.is_fallen(chat.id):
-        return
-
     raw_text = (message.text or message.caption or "").strip()
     if not raw_text or raw_text.startswith(("/", "!", "#")):
         return
 
     if not _should_trigger_chatbot(context, message):
+        return
+
+    # Chỉ hoạt động khi Chatbot đang bật trong nhóm
+    if sql.is_fallen(chat.id):
         return
 
     if not _check_ai_rate_limit(chat.id, user.id):
