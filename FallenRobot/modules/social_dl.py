@@ -1,10 +1,11 @@
 import html
+import json
 import os
 import re
 import threading
 import time
 from io import BytesIO
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
@@ -22,24 +23,39 @@ from FallenRobot.modules.sql import BASE, SESSION
 # ==============================================================================
 # CẤU HÌNH API KEYS TỪ BIẾN MÔI TRƯỜNG RENDER (ENVIRONMENT VARIABLES)
 # ==============================================================================
-COBALT_API_URL = os.environ.get("COBALT_API_URL", "").strip().rstrip("/")
+# Có thể điền nhiều URL Cobalt cách nhau bởi dấu phẩy (VD: https://api1.com,https://api2.com)
+_RAW_COBALT_URLS = os.environ.get("COBALT_API_URL", "").strip()
+COBALT_API_URLS: List[str] = [
+    u.strip().rstrip("/") for u in _RAW_COBALT_URLS.split(",") if u.strip()
+]
 COBALT_API_KEY = os.environ.get("COBALT_API_KEY", "").strip()
+
 APIFY_API_KEY = os.environ.get("APIFY_API_KEY", "").strip()
 RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY", "").strip()
-RAPIDAPI_HOST = os.environ.get("RAPIDAPI_HOST", "").strip()
 
-MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024
+# Có thể điền nhiều host RapidAPI cách nhau bởi dấu phẩy để xoay vòng khi 504/429
+_RAW_RAPID_HOSTS = (
+    os.environ.get("RAPIDAPI_HOSTS", "").strip()
+    or os.environ.get("RAPIDAPI_HOST", "").strip()
+)
+RAPIDAPI_HOSTS: List[str] = [
+    h.strip()
+    for h in _RAW_RAPID_HOSTS.split(",")
+    if h.strip() and "network-as-code" not in h.strip()
+] or ["social-download-all-in-one.p.rapidapi.com"]
+
+MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024  # 48MB (an toàn dưới mức 50MB Bot API và RAM 512MB)
 DL_USER_COOLDOWN = 4.0
 _DL_SEMAPHORE = threading.Semaphore(3)
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=24, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
 _DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
 
 
@@ -60,7 +76,7 @@ class SocialDLSettings(BASE):
 SocialDLSettings.__table__.create(checkfirst=True)
 
 _SETTINGS_LOCK = threading.RLock()
-_DISABLED_CHATS: set = set()
+_DISABLED_CHATS: Set[str] = set()
 
 
 def _load_disabled_chats():
@@ -108,12 +124,16 @@ def set_autodl_enabled(chat_id: int, enabled: bool):
 
 
 # ==============================================================================
-# CẢNH BÁO LỖI API VỀ OWNER & CHỐNG SPAM
+# CẢNH BÁO LỖI API VỀ OWNER, CHỐNG SPAM & CHỐNG TẢI TRÙNG LẶP
 # ==============================================================================
 _ERR_LOCK = threading.Lock()
 _LAST_ERR_TS: Dict[str, float] = {}
 _USER_CD_LOCK = threading.Lock()
 _USER_LAST_DL: Dict[Tuple[int, int], float] = {}
+_IN_FLIGHT_URLS: Set[Tuple[int, str]] = set()
+_ROTATE_LOCK = threading.Lock()
+_COBALT_IDX = 0
+_RAPID_IDX = 0
 
 
 def _report_dl_api_error(bot, provider: str, detail: str):
@@ -123,7 +143,7 @@ def _report_dl_api_error(bot, provider: str, detail: str):
     now = time.time()
     key = f"social_dl:{provider}"
     with _ERR_LOCK:
-        if (now - _LAST_ERR_TS.get(key, 0.0)) < 900.0:
+        if (now - _LAST_ERR_TS.get(key, 0.0)) < 1800.0:
             return
         if len(_LAST_ERR_TS) > 50:
             _LAST_ERR_TS.clear()
@@ -160,13 +180,21 @@ def _check_user_dl_cooldown(chat_id: int, user_id: int) -> bool:
 
 
 # ==============================================================================
-# NHẬN DIỆN & MỞ RỘNG LINK MẠNG XÃ HỘI
+# NHẬN DIỆN, CHUẨN HÓA & MỞ RỘNG LINK MẠNG XÃ HỘI
 # ==============================================================================
 SUPPORTED_URL_REGEX = re.compile(
     r"((?:https?://)?(?:[a-z0-9-]+\.)*"
-    r"(?:tiktok\.com|douyin\.com|iesdouyin\.com|twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|"
-    r"instagram\.com|instagr\.am|ddinstagram\.com|facebook\.com|fb\.watch|fb\.com|"
-    r"reddit\.com|redd\.it|threads\.net|threads\.com|capcut\.com|soundcloud\.com|spotify\.com)"
+    r"(?:tiktok\.com|douyin\.com|iesdouyin\.com|"
+    r"twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|twittpr\.com|"
+    r"instagram\.com|instagr\.am|ddinstagram\.com|kkinstagram\.com|"
+    r"facebook\.com|fb\.watch|fb\.com|"
+    r"reddit\.com|redd\.it|"
+    r"threads\.net|threads\.com|"
+    r"capcut\.com|soundcloud\.com|spotify\.com|"
+    r"youtube\.com/shorts|youtu\.be|"
+    r"pinterest\.com|pin\.it|"
+    r"bilibili\.com|b23\.tv|"
+    r"xiaohongshu\.com|xhslink\.com)"
     r"/[^\s<>\"']+)",
     flags=re.IGNORECASE,
 )
@@ -187,6 +215,8 @@ _TRACKING_PARAMS = {
     "share_app_id",
     "tt_from",
     "u_code",
+    "si",
+    "feature",
 }
 
 
@@ -194,6 +224,20 @@ def _normalize_url(raw_url: str) -> str:
     u = (raw_url or "").strip().rstrip(".,;:!?)\"'")
     if u and not u.lower().startswith(("http://", "https://")):
         u = "https://" + u
+
+    # Chuyển đổi các domain proxy trung gian về domain gốc chuẩn để API phân giải tốt hơn
+    u = re.sub(
+        r"://(?:www\.)?(?:fxtwitter|vxtwitter|fixupx|twittpr)\.com/",
+        "://x.com/",
+        u,
+        flags=re.IGNORECASE,
+    )
+    u = re.sub(
+        r"://(?:www\.)?(?:ddinstagram|kkinstagram)\.com/",
+        "://www.instagram.com/",
+        u,
+        flags=re.IGNORECASE,
+    )
     return u
 
 
@@ -258,12 +302,20 @@ def _detect_platform(url: str) -> str:
         return "SoundCloud"
     if "spotify.com" in u:
         return "Spotify"
+    if "youtube.com" in u or "youtu.be" in u:
+        return "YouTube"
+    if "pinterest.com" in u or "pin.it" in u:
+        return "Pinterest"
+    if "bilibili.com" in u or "b23.tv" in u:
+        return "Bilibili"
+    if "xiaohongshu.com" in u or "xhslink.com" in u:
+        return "Xiaohongshu"
     return "Social"
 
 
 def _expand_short_url(url: str) -> str:
     if not re.search(
-        r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|fb\.watch|redd\.it|instagr\.am|/share/",
+        r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|fb\.watch|redd\.it|instagr\.am|pin\.it|b23\.tv|xhslink\.com|youtu\.be|/share/",
         url,
         flags=re.IGNORECASE,
     ):
@@ -275,7 +327,7 @@ def _expand_short_url(url: str) -> str:
             timeout=12,
             allow_redirects=True,
         )
-        final_url = _strip_tracking_query(resp.url or "")
+        final_url = _normalize_url(_strip_tracking_query(resp.url or ""))
         if final_url and final_url.startswith("http"):
             return final_url
     except Exception as exc:
@@ -284,88 +336,8 @@ def _expand_short_url(url: str) -> str:
 
 
 # ==============================================================================
-# CÁC BỘ PHÂN GIẢI LINK (NGUỒN MIỄN PHÍ / COBALT / RAPIDAPI / APIFY)
+# CÁC BỘ PHÂN GIẢI LINK MIỄN PHÍ KHÔNG CẦN KEY (ZERO-KEY RESOLVERS)
 # ==============================================================================
-def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
-    if not COBALT_API_URL:
-        return None
-
-    headers = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": _DEFAULT_UA,
-    }
-    if COBALT_API_KEY:
-        headers["Authorization"] = f"Api-Key {COBALT_API_KEY}"
-
-    is_audio_only = platform in ("SoundCloud", "Spotify")
-    payload = {
-        "url": url,
-        "videoQuality": "720",
-        "downloadMode": "audio" if is_audio_only else "auto",
-        "filenameStyle": "basic",
-    }
-
-    try:
-        resp = _HTTP_SESSION.post(
-            f"{COBALT_API_URL}/",
-            headers=headers,
-            json=payload,
-            timeout=35,
-        )
-        if resp.status_code != 200:
-            _report_dl_api_error(bot, "Cobalt API", f"HTTP {resp.status_code}: {resp.text[:160]}")
-            return None
-
-        data = resp.json()
-        status = data.get("status")
-        if status in ("tunnel", "redirect", "stream") and data.get("url"):
-            media_url = data["url"]
-            if media_url.startswith("/"):
-                media_url = f"{COBALT_API_URL}{media_url}"
-            return {
-                "media_type": "audio" if is_audio_only else "video",
-                "urls": [media_url],
-                "caption": "",
-                "author": "",
-                "title": data.get("filename", ""),
-                "platform": platform,
-                "force_stream": True,
-            }
-        if status == "picker" and data.get("picker"):
-            items = data["picker"]
-            photo_urls = []
-            for x in items:
-                if x.get("type") == "photo" and x.get("url"):
-                    u = x["url"]
-                    photo_urls.append(f"{COBALT_API_URL}{u}" if u.startswith("/") else u)
-            if photo_urls:
-                return {
-                    "media_type": "photos",
-                    "urls": photo_urls[:10],
-                    "caption": "",
-                    "author": "",
-                    "title": "",
-                    "platform": platform,
-                }
-            first_vid = next((x["url"] for x in items if x.get("url")), None)
-            if first_vid:
-                if first_vid.startswith("/"):
-                    first_vid = f"{COBALT_API_URL}{first_vid}"
-                return {
-                    "media_type": "video",
-                    "urls": [first_vid],
-                    "caption": "",
-                    "author": "",
-                    "title": "",
-                    "platform": platform,
-                    "force_stream": True,
-                }
-    except Exception as exc:
-        _report_dl_api_error(bot, "Cobalt API", str(exc))
-    return None
-
-
 def _resolve_tiktok_or_douyin_tikwm(url: str, platform: str) -> Optional[dict]:
     for method in ("POST", "GET"):
         try:
@@ -422,6 +394,59 @@ def _resolve_tiktok_or_douyin_tikwm(url: str, platform: str) -> Optional[dict]:
                 }
         except Exception as exc:
             LOGGER.warning(f"[SocialDL] Lỗi TikWM ({method}): {exc}")
+    return None
+
+
+def _resolve_tiktok_lovetik_fallback(url: str, platform: str) -> Optional[dict]:
+    """Nguồn dự phòng miễn phí cho TikTok/Douyin khi TikWM quá tải."""
+    try:
+        resp = _HTTP_SESSION.post(
+            "https://lovetik.com/api/ajax/search",
+            data={"query": url},
+            headers={
+                "User-Agent": _DEFAULT_UA,
+                "Origin": "https://lovetik.com",
+                "Referer": "https://lovetik.com/",
+            },
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if data.get("status") != "ok":
+            return None
+
+        caption = (data.get("desc") or "").strip()
+        author = (data.get("author_name") or data.get("author") or "").strip()
+
+        images = data.get("images")
+        if isinstance(images, list) and images:
+            img_urls = [x.get("url") if isinstance(x, dict) else x for x in images]
+            img_urls = [u for u in img_urls if isinstance(u, str) and u.startswith("http")]
+            if img_urls:
+                return {
+                    "media_type": "photos",
+                    "urls": img_urls[:10],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": platform,
+                }
+
+        links = data.get("links") or []
+        for item in links:
+            dl_url = item.get("a") or ""
+            if dl_url.startswith("http") and "mp3" not in (item.get("t") or "").lower():
+                return {
+                    "media_type": "video",
+                    "urls": [dl_url],
+                    "caption": caption,
+                    "author": author,
+                    "title": "",
+                    "platform": platform,
+                }
+    except Exception as exc:
+        LOGGER.warning(f"[SocialDL] Lỗi LoveTik fallback: {exc}")
     return None
 
 
@@ -542,70 +567,265 @@ def _resolve_reddit_json(url: str) -> Optional[dict]:
     return None
 
 
+def _resolve_pinterest_direct(url: str) -> Optional[dict]:
+    """Trích xuất trực tiếp video MP4 hoặc ảnh gốc chất lượng cao từ Pinterest không cần key."""
+    try:
+        resp = _HTTP_SESSION.get(
+            url,
+            headers={"User-Agent": _DEFAULT_UA},
+            timeout=14,
+            allow_redirects=True,
+        )
+        if resp.status_code != 200:
+            return None
+        html_txt = resp.text
+
+        title_m = re.search(r'<meta property="og:title" content="([^"]+)"', html_txt)
+        title = html.unescape(title_m.group(1)).strip() if title_m else ""
+
+        # Tìm link video MP4 720p/orig trong JSON nhúng của Pinterest
+        mp4_matches = re.findall(r'"url"\s*:\s*"(https://v1\.pinimg\.com/videos/[^"]+\.mp4)"', html_txt)
+        if mp4_matches:
+            best_mp4 = next((u for u in mp4_matches if "720p" in u), mp4_matches[0])
+            return {
+                "media_type": "video",
+                "urls": [best_mp4],
+                "caption": title,
+                "author": "",
+                "title": "",
+                "platform": "Pinterest",
+            }
+
+        img_m = re.search(r'<meta property="og:image" content="([^"]+)"', html_txt)
+        if img_m:
+            img_url = img_m.group(1)
+            # Nâng cấp URL ảnh Pinterest lên bản gốc originals nếu có
+            orig_url = re.sub(r"/\d+x/", "/originals/", img_url)
+            return {
+                "media_type": "photos",
+                "urls": [orig_url],
+                "caption": title,
+                "author": "",
+                "title": "",
+                "platform": "Pinterest",
+            }
+    except Exception as exc:
+        LOGGER.warning(f"[SocialDL] Lỗi Pinterest direct: {exc}")
+    return None
+
+
+# ==============================================================================
+# CÁC BỘ PHÂN GIẢI QUA API (COBALT XOAY VÒNG / RAPIDAPI RETRY / APIFY)
+# ==============================================================================
+def _parse_cobalt_response(data: dict, base_url: str, platform: str, is_audio_only: bool) -> Optional[dict]:
+    status = data.get("status")
+    if status in ("tunnel", "redirect", "stream") and data.get("url"):
+        media_url = data["url"]
+        if media_url.startswith("/"):
+            media_url = f"{base_url}{media_url}"
+        return {
+            "media_type": "audio" if is_audio_only else "video",
+            "urls": [media_url],
+            "caption": "",
+            "author": "",
+            "title": data.get("filename", ""),
+            "platform": platform,
+            "force_stream": True,
+        }
+    if status == "picker" and data.get("picker"):
+        items = data["picker"]
+        photo_urls = []
+        for x in items:
+            if x.get("type") == "photo" and x.get("url"):
+                u = x["url"]
+                photo_urls.append(f"{base_url}{u}" if u.startswith("/") else u)
+        if photo_urls:
+            return {
+                "media_type": "photos",
+                "urls": photo_urls[:10],
+                "caption": "",
+                "author": "",
+                "title": "",
+                "platform": platform,
+                "force_stream": True,
+            }
+        first_vid = next((x["url"] for x in items if x.get("url")), None)
+        if first_vid:
+            if first_vid.startswith("/"):
+                first_vid = f"{base_url}{first_vid}"
+            return {
+                "media_type": "video",
+                "urls": [first_vid],
+                "caption": "",
+                "author": "",
+                "title": "",
+                "platform": platform,
+                "force_stream": True,
+            }
+    return None
+
+
+def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
+    global _COBALT_IDX
+    if not COBALT_API_URLS:
+        return None
+
+    with _ROTATE_LOCK:
+        start_idx = _COBALT_IDX % len(COBALT_API_URLS)
+        _COBALT_IDX += 1
+
+    ordered_urls = COBALT_API_URLS[start_idx:] + COBALT_API_URLS[:start_idx]
+    is_audio_only = platform in ("SoundCloud", "Spotify")
+    payload = {
+        "url": url,
+        "videoQuality": "720",
+        "downloadMode": "audio" if is_audio_only else "auto",
+        "filenameStyle": "basic",
+    }
+
+    last_err = ""
+    for base_url in ordered_urls:
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": _DEFAULT_UA,
+        }
+        if COBALT_API_KEY:
+            headers["Authorization"] = f"Api-Key {COBALT_API_KEY}"
+
+        # Thử lần lượt endpoint Cobalt v10 (POST /) và v7/v8 (POST /api/json)
+        for path in ("/", "/api/json"):
+            try:
+                resp = _HTTP_SESSION.post(
+                    f"{base_url}{path}",
+                    headers=headers,
+                    json=payload,
+                    timeout=25,
+                )
+                if resp.status_code == 404:
+                    last_err = f"{base_url}{path} -> HTTP 404 Not Found"
+                    continue
+                if resp.status_code != 200:
+                    last_err = f"{base_url}{path} -> HTTP {resp.status_code}: {resp.text[:140]}"
+                    break
+
+                data = resp.json()
+                parsed = _parse_cobalt_response(data, base_url, platform, is_audio_only)
+                if parsed:
+                    return parsed
+                err_code = (data.get("error") or {}).get("code") or data.get("text") or ""
+                if err_code:
+                    last_err = f"{base_url} -> {err_code}"
+                break
+            except Exception as exc:
+                last_err = f"{base_url}{path} -> {exc}"
+
+    if last_err:
+        _report_dl_api_error(bot, "Cobalt API", last_err)
+    return None
+
+
 def _resolve_via_rapidapi(bot, url: str, platform: str) -> Optional[dict]:
+    global _RAPID_IDX
     if not RAPIDAPI_KEY:
         return None
 
-    host = (
-        RAPIDAPI_HOST
-        if (RAPIDAPI_HOST and "network-as-code" not in RAPIDAPI_HOST)
-        else "social-download-all-in-one.p.rapidapi.com"
-    )
-    endpoint = f"https://{host}/v1/social/autolink"
-    headers = {
-        "x-rapidapi-key": RAPIDAPI_KEY,
-        "x-rapidapi-host": host,
-        "Content-Type": "application/json",
-    }
-    try:
-        resp = _HTTP_SESSION.post(endpoint, headers=headers, json={"url": url}, timeout=16)
-        if resp.status_code != 200:
-            _report_dl_api_error(bot, f"RapidAPI ({host})", f"HTTP {resp.status_code}: {resp.text[:140]}")
-            return None
+    with _ROTATE_LOCK:
+        start_idx = _RAPID_IDX % len(RAPIDAPI_HOSTS)
+        _RAPID_IDX += 1
 
-        data = resp.json()
-        medias = data.get("medias") or []
-        if not medias:
-            return None
+    ordered_hosts = RAPIDAPI_HOSTS[start_idx:] + RAPIDAPI_HOSTS[:start_idx]
+    last_err = ""
 
-        title = (data.get("title") or "").strip()
-        author = (data.get("author") or "").strip()
+    for host in ordered_hosts:
+        endpoint = f"https://{host}/v1/social/autolink"
+        headers = {
+            "x-rapidapi-key": RAPIDAPI_KEY,
+            "x-rapidapi-host": host,
+            "Content-Type": "application/json",
+        }
+        # Thử tối đa 2 lần nếu máy chủ RapidAPI bị timeout 504/502/503 nhất thời
+        for attempt in range(2):
+            try:
+                resp = _HTTP_SESSION.post(
+                    endpoint, headers=headers, json={"url": url}, timeout=24
+                )
+                if resp.status_code in (502, 503, 504) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                if resp.status_code != 200:
+                    last_err = f"{host} -> HTTP {resp.status_code}: {resp.text[:140]}"
+                    break
 
-        if platform in ("Spotify", "SoundCloud"):
-            aud = next((m["url"] for m in medias if m.get("type") == "audio" and m.get("url")), None)
-            if aud:
-                return {
-                    "media_type": "audio",
-                    "urls": [aud],
-                    "caption": title,
-                    "author": author,
-                    "title": title or platform,
-                    "platform": platform,
-                }
+                data = resp.json()
+                medias = data.get("medias") or []
+                if not medias:
+                    break
 
-        vids = [m for m in medias if m.get("type") == "video" and m.get("url")]
-        if vids:
-            return {
-                "media_type": "video",
-                "urls": [vids[0]["url"]],
-                "caption": title,
-                "author": author,
-                "title": "",
-                "platform": platform,
-            }
+                title = (data.get("title") or "").strip()
+                author = (data.get("author") or "").strip()
 
-        imgs = [m["url"] for m in medias if m.get("type") == "image" and m.get("url")]
-        if imgs:
-            return {
-                "media_type": "photos",
-                "urls": imgs[:10],
-                "caption": title,
-                "author": author,
-                "title": "",
-                "platform": platform,
-            }
-    except Exception as exc:
-        _report_dl_api_error(bot, f"RapidAPI ({host})", str(exc))
+                if platform in ("Spotify", "SoundCloud"):
+                    aud = next(
+                        (m["url"] for m in medias if m.get("type") == "audio" and m.get("url")),
+                        None,
+                    )
+                    if aud:
+                        return {
+                            "media_type": "audio",
+                            "urls": [aud],
+                            "caption": title,
+                            "author": author,
+                            "title": title or platform,
+                            "platform": platform,
+                        }
+
+                vids = [m for m in medias if m.get("type") == "video" and m.get("url")]
+                if vids:
+                    # Ưu tiên chất lượng HD / không watermark nếu có
+                    best_vid = next(
+                        (
+                            v["url"]
+                            for v in vids
+                            if any(
+                                tag in str(v.get("quality", "")).lower()
+                                for tag in ("hd", "no_watermark", "720", "1080")
+                            )
+                        ),
+                        vids[0]["url"],
+                    )
+                    return {
+                        "media_type": "video",
+                        "urls": [best_vid],
+                        "caption": title,
+                        "author": author,
+                        "title": "",
+                        "platform": platform,
+                    }
+
+                imgs = [m["url"] for m in medias if m.get("type") == "image" and m.get("url")]
+                if imgs:
+                    return {
+                        "media_type": "photos",
+                        "urls": imgs[:10],
+                        "caption": title,
+                        "author": author,
+                        "title": "",
+                        "platform": platform,
+                        "force_stream": True,
+                    }
+                break
+            except requests.exceptions.Timeout:
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                last_err = f"{host} -> Request timed out (24s)"
+            except Exception as exc:
+                last_err = f"{host} -> {exc}"
+                break
+
+    if last_err:
+        _report_dl_api_error(bot, "RapidAPI", last_err)
     return None
 
 
@@ -681,6 +901,7 @@ def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
                 "author": author,
                 "title": "",
                 "platform": platform,
+                "force_stream": True,
             }
     except Exception as exc:
         LOGGER.warning(f"[SocialDL] Apify ({platform}) lỗi với {url}: {exc}")
@@ -691,8 +912,12 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
     url = _expand_short_url(url)
     platform = _detect_platform(url)
 
+    # 1. Các nguồn chuyên biệt miễn phí tốc độ cao (không tốn quota API)
     if platform in ("TikTok", "Douyin"):
         res = _resolve_tiktok_or_douyin_tikwm(url, platform)
+        if res:
+            return res
+        res = _resolve_tiktok_lovetik_fallback(url, platform)
         if res:
             return res
     elif platform == "X (Twitter)":
@@ -703,7 +928,12 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
         res = _resolve_reddit_json(url)
         if res:
             return res
+    elif platform == "Pinterest":
+        res = _resolve_pinterest_direct(url)
+        if res:
+            return res
 
+    # 2. Các nguồn đa nền tảng xoay vòng (Cobalt -> RapidAPI -> Apify)
     res = _resolve_via_cobalt(bot, url, platform)
     if res:
         return res
@@ -722,14 +952,14 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
 # ==============================================================================
 # TẢI LUỒNG AN TOÀN RAM & GỬI MEDIA LÊN TELEGRAM
 # ==============================================================================
-def _download_stream_to_bytesio(media_url: str, filename: str) -> Optional[BytesIO]:
+def _download_stream_to_bytesio(media_url: str, filename: str, referer: str = "") -> Optional[BytesIO]:
     try:
+        headers = {"User-Agent": _DEFAULT_UA}
+        if referer:
+            headers["Referer"] = referer
         with _HTTP_SESSION.get(
             media_url,
-            headers={
-                "User-Agent": _DEFAULT_UA,
-                "Referer": "https://www.tiktok.com/",
-            },
+            headers=headers,
             stream=True,
             timeout=28,
             allow_redirects=True,
@@ -801,6 +1031,9 @@ def _send_resolved_media(
     mtype = media_info["media_type"]
     urls: List[str] = media_info["urls"]
     force_stream = bool(media_info.get("force_stream", False))
+    platform = media_info.get("platform", "")
+    referer = "https://www.douyin.com/" if platform == "Douyin" else "https://www.tiktok.com/"
+
     if not urls:
         return False
 
@@ -821,7 +1054,7 @@ def _send_resolved_media(
             except Exception as exc:
                 LOGGER.info(f"[SocialDL] Gửi trực tiếp URL video thất bại ({exc}), chuyển sang tải stream...")
 
-        bio = _download_stream_to_bytesio(vid_url, "video.mp4")
+        bio = _download_stream_to_bytesio(vid_url, "video.mp4", referer=referer)
         if bio:
             try:
                 bot.send_video(
@@ -842,53 +1075,100 @@ def _send_resolved_media(
 
     if mtype == "photos":
         if len(urls) == 1:
+            if not force_stream:
+                try:
+                    bot.send_photo(
+                        chat_id=chat_id,
+                        photo=urls[0],
+                        caption=caption_html,
+                        parse_mode=ParseMode.HTML,
+                        reply_to_message_id=reply_to_id,
+                        skip_cleanup=True,
+                    )
+                    return True
+                except Exception:
+                    pass
+
+            bio = _download_stream_to_bytesio(urls[0], "image.jpg", referer=referer)
+            if bio:
+                try:
+                    bot.send_photo(
+                        chat_id=chat_id,
+                        photo=bio,
+                        caption=caption_html,
+                        parse_mode=ParseMode.HTML,
+                        reply_to_message_id=reply_to_id,
+                        skip_cleanup=True,
+                    )
+                    return True
+                except Exception:
+                    pass
+                finally:
+                    bio.close()
+            return False
+
+        # Thử gửi trực tiếp URL album trước; nếu CDN chặn Telegram tải, chuyển sang tải stream từng ảnh
+        if not force_stream:
+            media_group = [
+                InputMediaPhoto(media=p_url, caption=caption_html, parse_mode=ParseMode.HTML)
+                if idx == 0
+                else InputMediaPhoto(media=p_url)
+                for idx, p_url in enumerate(urls[:10])
+            ]
             try:
+                bot.send_media_group(
+                    chat_id=chat_id,
+                    media=media_group,
+                    reply_to_message_id=reply_to_id,
+                    skip_cleanup=True,
+                )
+                return True
+            except Exception:
+                pass
+
+        stream_bufs: List[BytesIO] = []
+        try:
+            stream_group = []
+            for idx, p_url in enumerate(urls[:10]):
+                b = _download_stream_to_bytesio(p_url, f"photo_{idx}.jpg", referer=referer)
+                if not b:
+                    continue
+                stream_bufs.append(b)
+                if len(stream_group) == 0:
+                    stream_group.append(
+                        InputMediaPhoto(media=b, caption=caption_html, parse_mode=ParseMode.HTML)
+                    )
+                else:
+                    stream_group.append(InputMediaPhoto(media=b))
+
+            if len(stream_group) == 1:
+                stream_bufs[0].seek(0)
                 bot.send_photo(
                     chat_id=chat_id,
-                    photo=urls[0],
+                    photo=stream_bufs[0],
                     caption=caption_html,
                     parse_mode=ParseMode.HTML,
                     reply_to_message_id=reply_to_id,
                     skip_cleanup=True,
                 )
                 return True
-            except Exception:
-                bio = _download_stream_to_bytesio(urls[0], "image.jpg")
-                if bio:
-                    try:
-                        bot.send_photo(
-                            chat_id=chat_id,
-                            photo=bio,
-                            caption=caption_html,
-                            parse_mode=ParseMode.HTML,
-                            reply_to_message_id=reply_to_id,
-                            skip_cleanup=True,
-                        )
-                        return True
-                    except Exception:
-                        pass
-                    finally:
-                        bio.close()
-                return False
-
-        media_group = []
-        for idx, p_url in enumerate(urls[:10]):
-            if idx == 0:
-                media_group.append(
-                    InputMediaPhoto(media=p_url, caption=caption_html, parse_mode=ParseMode.HTML)
+            elif len(stream_group) > 1:
+                bot.send_media_group(
+                    chat_id=chat_id,
+                    media=stream_group,
+                    reply_to_message_id=reply_to_id,
+                    skip_cleanup=True,
                 )
-            else:
-                media_group.append(InputMediaPhoto(media=p_url))
-        try:
-            bot.send_media_group(
-                chat_id=chat_id,
-                media=media_group,
-                reply_to_message_id=reply_to_id,
-                skip_cleanup=True,
-            )
-            return True
-        except Exception:
-            return False
+                return True
+        except Exception as exc:
+            LOGGER.warning(f"[SocialDL] Gửi album ảnh stream thất bại: {exc}")
+        finally:
+            for b in stream_bufs:
+                try:
+                    b.close()
+                except Exception:
+                    pass
+        return False
 
     if mtype == "audio":
         aud_url = urls[0]
@@ -910,7 +1190,7 @@ def _send_resolved_media(
             except Exception:
                 pass
 
-        bio = _download_stream_to_bytesio(aud_url, "audio.mp3")
+        bio = _download_stream_to_bytesio(aud_url, "audio.mp3", referer=referer)
         if bio:
             try:
                 bot.send_audio(
@@ -961,11 +1241,18 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
 
     sender_id = user.id if user else chat.id
     platform = _detect_platform(target_url)
+    flight_key = (chat.id, target_url)
 
-    if not _check_user_dl_cooldown(chat.id, sender_id):
-        return
+    with _USER_CD_LOCK:
+        if flight_key in _IN_FLIGHT_URLS:
+            return
+        if not _check_user_dl_cooldown(chat.id, sender_id):
+            return
+        _IN_FLIGHT_URLS.add(flight_key)
 
     if not _DL_SEMAPHORE.acquire(blocking=False):
+        with _USER_CD_LOCK:
+            _IN_FLIGHT_URLS.discard(flight_key)
         return
 
     try:
@@ -989,7 +1276,7 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
 
         caption_html = _build_post_caption(
             sender_mention=sender_mention,
-            platform=platform,
+            platform=resolved.get("platform", platform),
             author=resolved.get("author", ""),
             raw_caption=resolved.get("caption", ""),
             source_url=target_url,
@@ -1023,6 +1310,8 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
             except Exception:
                 pass
     finally:
+        with _USER_CD_LOCK:
+            _IN_FLIGHT_URLS.discard(flight_key)
         _DL_SEMAPHORE.release()
 
 
@@ -1039,8 +1328,8 @@ def autodl_toggle_command(update: Update, context: CallbackContext):
     if not args:
         status = "Đang bật ✅" if is_autodl_enabled(chat.id) else "Đang tắt ❌"
         message.reply_text(
-            f"📥 <b>Tự động tải video/nhạc từ link mạng xã hội:</b> {status}\n"
-            f"• Hỗ trợ: TikTok, Douyin, X (Twitter), Instagram Reels, Facebook Reels, Reddit, Threads, CapCut, SoundCloud, Spotify.\n"
+            f"📥 <b>Tự động tải video/ảnh/nhạc từ link mạng xã hội:</b> {status}\n"
+            f"• Hỗ trợ: TikTok, Douyin, X (Twitter), Instagram, Facebook, Reddit, Threads, Pinterest, YouTube Shorts, Bilibili, Xiaohongshu, CapCut, SoundCloud, Spotify.\n"
             f"• Cú pháp: <code>/autodl on</code> hoặc <code>/autodl off</code>",
             parse_mode=ParseMode.HTML,
         )
@@ -1071,7 +1360,7 @@ __mod_name__ = "Tải Media"
 __help__ = """
 *Tự động tải video, album ảnh và nhạc kèm caption khi gửi link vào nhóm (mặc định bật, không cần dùng lệnh):*
 
- ❍ *Nền tảng hỗ trợ:* TikTok, Douyin, X (Twitter), Instagram Reels, Facebook Reels, Reddit, Threads, CapCut, SoundCloud, Spotify.
+ ❍ *Nền tảng hỗ trợ:* TikTok, Douyin, X (Twitter), Instagram, Facebook, Reddit, Threads, Pinterest, YouTube Shorts, Bilibili, Xiaohongshu, CapCut, SoundCloud, Spotify.
  ❍ Khi thành viên hoặc quản trị viên gửi link vào nhóm, bot tự động nhận diện, xóa tin nhắn link gốc và gửi trực tiếp video/ảnh/nhạc kèm caption gốc.
 
 *Chỉ dành cho Quản trị viên:*
@@ -1081,7 +1370,6 @@ __help__ = """
 AUTODL_CMD_HANDLER = CommandHandler(
     "autodl", autodl_toggle_command, filters=Filters.chat_type.groups, run_async=True
 )
-# Group -4 riêng biệt hoàn toàn với group -5 của admin_cmd_tracker và group -3/-2 của werewolf
 AUTODL_MSG_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update & Filters.chat_type.groups,
     auto_social_download_handler,
