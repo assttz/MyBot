@@ -53,7 +53,7 @@ _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 
 
 # ==============================================================================
-# CƠ SỞ DỮ LIỆU POSTGRESQL CHO HỆ THỐNG TU TIÊN (XP & CẤP ĐỘ)
+# CƠ SỞ DỮ LIỆU POSTGRESQL CHO HỆ THỐNG TU TIÊN (THẾ GIỚI HOÀN MỸ)
 # ==============================================================================
 class GroupUserRank(BASE):
     __tablename__ = "group_user_ranks"
@@ -83,10 +83,11 @@ finally:
     SESSION.remove()
 
 RANK_DB_LOCK = threading.RLock()
-XP_PER_MSG = 15
+BASE_XP_PER_MSG = 15
+MAX_XP_PER_MSG = 500
 
 # ==============================================================================
-# BỘ ĐỆM TỐI ƯU HÓA DATABASE (BATCHING XP TRÊN RAM - GHI DB MỖI 30 GIÂY)
+# BỘ ĐỆM TỐI ƯU HÓA DATABASE (BATCHING TRÊN RAM - GHI DB MỖI 30 GIÂY)
 # ==============================================================================
 BUFFER_LOCK = threading.Lock()
 XP_WRITE_BUFFER: Dict[Tuple[str, int], List[int]] = {}
@@ -109,6 +110,189 @@ _AVATAR_CACHE: TTLCache = TTLCache(maxsize=150, ttl=900)
 _AVATAR_SIZE = 204
 
 
+# ==============================================================================
+# HỆ THỐNG CẢNH GIỚI THẾ GIỚI HOÀN MỸ (LV.1 -> LV.999 TIÊN ĐẾ)
+# ==============================================================================
+# Mỗi phần tử: (min_lv, max_lv, major_stage, realm_name, sub_stages_list, energy_unit)
+REALM_PROGRESSION = [
+    # --- 1. PHÀM CẢNH (Lv.1 - 399) -> Đơn vị: Linh Khí ---
+    (
+        1, 69, "Phàm Cảnh", "Bàn Huyết Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Viên mãn"],
+        "Linh Khí",
+    ),
+    (
+        70, 149, "Phàm Cảnh", "Động Thiên Cảnh",
+        [
+            "1 Động Thiên", "2 Động Thiên", "3 Động Thiên",
+            "4 Động Thiên", "5 Động Thiên", "6 Động Thiên",
+            "7 Động Thiên", "8 Động Thiên", "9 Động Thiên",
+        ],
+        "Linh Khí",
+    ),
+    (
+        150, 219, "Phàm Cảnh", "Hóa Linh Cảnh",
+        ["Nhục Thân Thành Linh", "Tái Tạo Chân Ngã", "Động Thiên Dưỡng Linh"],
+        "Linh Khí",
+    ),
+    (
+        220, 279, "Phàm Cảnh", "Minh Văn Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Linh Khí",
+    ),
+    (
+        280, 339, "Phàm Cảnh", "Liệt Trận Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Linh Khí",
+    ),
+    (
+        340, 399, "Phàm Cảnh", "Tôn Giả Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Viên mãn"],
+        "Linh Khí",
+    ),
+
+    # --- 2. THẦN CẢNH (Lv.400 - 799) -> Đơn vị: Thần Tinh ---
+    (
+        400, 449, "Thần Cảnh", "Thần Hỏa Cảnh (Ngụy Thần)",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Thần Tinh",
+    ),
+    (
+        450, 499, "Thần Cảnh", "Chân Nhất Cảnh (Chân Thần)",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Viên mãn"],
+        "Thần Tinh",
+    ),
+    (
+        500, 539, "Thần Cảnh", "Thánh Tế Cảnh",
+        [],
+        "Thần Tinh",
+    ),
+    (
+        540, 599, "Thần Cảnh", "Thiên Thần Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Thần Tinh",
+    ),
+    (
+        600, 659, "Thần Cảnh", "Hư Đạo Cảnh",
+        ["1 đạo Tiên Khí", "2 đạo Tiên Khí", "3 đạo Tiên Khí"],
+        "Thần Tinh",
+    ),
+    (
+        660, 709, "Thần Cảnh", "Trảm Ngã Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Viên mãn"],
+        "Thần Tinh",
+    ),
+    (
+        710, 759, "Thần Cảnh", "Độn Nhất Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Thần Tinh",
+    ),
+    (
+        760, 799, "Thần Cảnh", "Chí Tôn Cảnh",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Thần Tinh",
+    ),
+
+    # --- 3. TIÊN ĐẠO (Lv.800 - 999+) -> Đơn vị: Tiên Khí / Hỗn Độn Khí ---
+    (
+        800, 879, "Tiên Đạo", "Chân Tiên",
+        ["Sơ kỳ", "Trung kỳ", "Hậu kỳ", "Đỉnh phong"],
+        "Tiên Khí",
+    ),
+    (
+        880, 949, "Tiên Đạo", "Tiên Vương (Bất Hủ Chi Vương)",
+        ["Tiên Vương", "Tiên Vương Tuyệt Đỉnh", "Tiên Vương Cự Đầu"],
+        "Tiên Khí",
+    ),
+    (
+        950, 998, "Tiên Đạo", "Chuẩn Tiên Đế",
+        [],
+        "Tiên Khí",
+    ),
+    (
+        999, 10**9, "Tiên Đạo", "Tiên Đế",
+        [],
+        "Hỗn Độn Khí",
+    ),
+]
+
+
+def _strip_accents_lower(text: str) -> str:
+    if not text:
+        return ""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    nfkd = unicodedata.normalize("NFKD", text)
+    ascii_str = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return " ".join(ascii_str.lower().split())
+
+
+def resolve_realm_by_query(query: str) -> Optional[Tuple[int, str, str]]:
+    """
+    Tìm cảnh giới theo tên nhập vào (hỗ trợ cả có dấu, không dấu, tên tắt).
+    Trả về (min_level, full_display_title, energy_unit) hoặc None.
+    """
+    norm_q = _strip_accents_lower(query)
+    if not norm_q:
+        return None
+
+    # Ưu tiên khớp chính xác tên cảnh giới hoặc tiểu cảnh giới trước
+    candidates: List[Tuple[int, str, str, str]] = []
+    for min_lv, max_lv, major, realm_name, subs, unit in REALM_PROGRESSION:
+        base_clean = _strip_accents_lower(realm_name.split("(")[0].strip())
+        full_clean = _strip_accents_lower(realm_name)
+        candidates.append((min_lv, f"{major} • {realm_name}", unit, base_clean))
+        if full_clean != base_clean:
+            candidates.append((min_lv, f"{major} • {realm_name}", unit, full_clean))
+
+        if subs:
+            span = max_lv - min_lv + 1
+            for idx, sub in enumerate(subs):
+                sub_start = min_lv + (idx * span) // len(subs)
+                sub_title = f"{major} • {realm_name} ({sub})"
+                candidates.append((sub_start, sub_title, unit, _strip_accents_lower(sub)))
+                candidates.append(
+                    (sub_start, sub_title, unit, _strip_accents_lower(f"{base_clean} {sub}"))
+                )
+
+    # Sắp xếp từ khóa dài trước để tránh "tiên đế" khớp nhầm vào "chuẩn tiên đế"
+    for min_lv, title, unit, key in candidates:
+        if norm_q == key:
+            return min_lv, title, unit
+
+    # Khớp theo tiền tố / cụm từ
+    for min_lv, title, unit, key in sorted(candidates, key=lambda x: len(x[3]), reverse=True):
+        if norm_q in key or key in norm_q:
+            return min_lv, title, unit
+
+    return None
+
+
+def get_cultivation_details(level: int) -> Tuple[str, str, str]:
+    """
+    Trả về (dai_canh_gioi, ten_canh_gioi_day_du, don_vi_nang_luong) theo cấp độ hiện tại.
+    """
+    lvl = max(1, int(level))
+    for min_lv, max_lv, major, realm_name, subs, unit in REALM_PROGRESSION:
+        if min_lv <= lvl <= max_lv:
+            if not subs:
+                return major, f"{major} • {realm_name}", unit
+            span = max_lv - min_lv + 1
+            sub_idx = min(len(subs) - 1, ((lvl - min_lv) * len(subs)) // span)
+            sub_name = subs[sub_idx]
+            return major, f"{major} • {realm_name} — <i>{sub_name}</i>", unit
+
+    return "Tiên Đạo", "Tiên Đạo • Tiên Đế", "Hỗn Độn Khí"
+
+
+def get_energy_gain_per_msg(level: int) -> int:
+    """
+    Tăng lượng Linh Khí / Thần Tinh / Tiên Khí / Hỗn Độn Khí nhận được mỗi tin nhắn
+    dựa trên cấp độ hiện tại của tu sĩ: 15 + (level // 10) * 5 (tối đa 500/tin).
+    """
+    lvl = max(1, int(level))
+    return min(MAX_XP_PER_MSG, BASE_XP_PER_MSG + (lvl // 10) * 5)
+
+
 def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
     """Gửi thông báo lỗi API key render ảnh về chat riêng với Owner."""
     if not OWNER_ID or not bot:
@@ -126,7 +310,7 @@ def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
 
     safe_detail = html.escape((detail or "Không có phản hồi / Timeout")[:280])
     msg_text = (
-        f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE RANKING (TU TIÊN)</b>\n\n"
+        f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE ĐẠI ĐẠO (TU TIÊN)</b>\n\n"
         f"• <b>Nhà cung cấp:</b> {html.escape(provider_name)}\n"
         f"• <b>Chi tiết lỗi:</b> <code>{safe_detail}</code>\n"
         f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang API render ảnh khác hoặc dùng bộ vẽ dự phòng."
@@ -184,29 +368,6 @@ def _prune_rank_cooldown(now: float):
             RANK_USER_COOLDOWN.pop(k, None)
 
 
-CULTIVATION_REALMS = [
-    "Phàm Nhân",       # Lv 1 - 10
-    "Bàn Huyết",       # Lv 11 - 20
-    "Động Thiên",      # Lv 21 - 30
-    "Hóa Linh",        # Lv 31 - 40
-    "Minh Văn",        # Lv 41 - 50
-    "Liệt Trận",       # Lv 51 - 60
-    "Tôn Giả",         # Lv 61 - 70
-    "Thần Hỏa",        # Lv 71 - 80
-    "Chân Nhất",       # Lv 81 - 90
-    "Thánh Tế",        # Lv 91 - 100
-    "Thiên Thần",      # Lv 101 - 110
-    "Hư Đạo",          # Lv 111 - 120
-    "Trảm Ngã",        # Lv 121 - 130
-    "Độn Nhất",        # Lv 131 - 140
-    "Chí Tôn",         # Lv 141 - 150
-    "Chân Tiên",       # Lv 151 - 160
-    "Tiên Vương",      # Lv 161 - 170
-    "Chuẩn Tiên Đế",   # Lv 171 - 180
-    "Tiên Đế",         # Lv 181+
-]
-
-
 def flush_xp_buffer_to_db():
     with BUFFER_LOCK:
         if not XP_WRITE_BUFFER:
@@ -248,7 +409,7 @@ def flush_xp_buffer_to_db():
                             else:
                                 XP_WRITE_BUFFER[key] = [xp_d, msg_d]
             except Exception as e:
-                LOGGER.warning(f"Lỗi khi đồng bộ batch XP xuống DB: {e}")
+                LOGGER.warning(f"Lỗi khi đồng bộ batch tu vi xuống DB: {e}")
                 SESSION.rollback()
                 break
             finally:
@@ -263,13 +424,13 @@ atexit.register(flush_xp_buffer_to_db)
 
 
 def xp_required_for_level(n: int) -> int:
-    """Công thức XP cần để vượt qua cấp n: XP(n) = 100 + 20*(n - 1) + 5*(n - 1)^2"""
+    """Công thức tích lũy cần để đột phá cấp n: E(n) = 100 + 20*(n - 1) + 5*(n - 1)^2"""
     n = max(1, int(n))
     return 100 + 20 * (n - 1) + 5 * ((n - 1) ** 2)
 
 
 def total_xp_to_reach_level(target_level: int) -> int:
-    """Tổng XP tối thiểu cần tích lũy để đạt tới đầu cấp độ target_level (Lv.1 = 0 XP)."""
+    """Tổng lượng khí/tinh tối thiểu cần tích lũy để đạt tới đầu cấp độ target_level (Lv.1 = 0)."""
     lvl = max(1, int(target_level))
     if lvl <= 1:
         return 0
@@ -297,15 +458,11 @@ def get_level_info(total_xp: int):
         req = xp_required_for_level(level)
         if rem < req:
             remaining_xp = req - rem
-            remaining_msgs = (remaining_xp + XP_PER_MSG - 1) // XP_PER_MSG
+            gain_per_msg = get_energy_gain_per_msg(level)
+            remaining_msgs = (remaining_xp + gain_per_msg - 1) // gain_per_msg
             return level, rem, req, remaining_msgs
         rem -= req
         level += 1
-
-
-def get_cultivation_realm(level: int) -> str:
-    idx = min((max(1, level) - 1) // 10, len(CULTIVATION_REALMS) - 1)
-    return CULTIVATION_REALMS[idx]
 
 
 def format_big_number(val: int) -> str:
@@ -316,7 +473,10 @@ def format_big_number(val: int) -> str:
     return f"{s[0]}.{s[1:4]}e+{len(s) - 1}"
 
 
-def _is_chat_creator(chat, user_id: int) -> bool:
+def _is_supreme_cultivator(chat, user_id: int) -> bool:
+    """Kiểm tra người dùng có phải Creator của nhóm hoặc OWNER_ID của bot không."""
+    if OWNER_ID and int(user_id) == int(OWNER_ID):
+        return True
     try:
         member = chat.get_member(user_id)
         return member.status == "creator"
@@ -331,7 +491,7 @@ def _get_chat_creator_id(chat) -> Optional[int]:
                 return adm.user.id
     except Exception:
         pass
-    return None
+    return int(OWNER_ID) if OWNER_ID else None
 
 
 def _delete_msg_job(context: CallbackContext):
@@ -343,8 +503,34 @@ def _delete_msg_job(context: CallbackContext):
 
 
 # ==============================================================================
-# CỘNG XP TƯƠNG TÁC QUA BỘ ĐỆM RAM
+# CỘNG NĂNG LƯỢNG TU LUYỆN QUA BỘ ĐỆM RAM (TĂNG THEO CẤP ĐỘ HIỆN TẠI)
 # ==============================================================================
+def _get_current_user_total_xp(chat_id_str: str, user_id: int) -> int:
+    key = (chat_id_str, user_id)
+    with BUFFER_LOCK:
+        pending_xp = XP_WRITE_BUFFER.get(key, [0, 0])[0]
+
+    db_xp = 0
+    with RANK_DB_LOCK:
+        try:
+            row = (
+                SESSION.query(GroupUserRank.xp)
+                .filter(
+                    GroupUserRank.chat_id == chat_id_str,
+                    GroupUserRank.user_id == user_id,
+                )
+                .first()
+            )
+            if row and row[0] is not None:
+                db_xp = int(row[0])
+        except Exception:
+            SESSION.rollback()
+        finally:
+            SESSION.remove()
+
+    return db_xp + pending_xp
+
+
 def count_xp_activity(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
@@ -353,17 +539,24 @@ def count_xp_activity(update: Update, context: CallbackContext):
         return
 
     if chat.type in ("group", "supergroup"):
-        key = (str(chat.id), user.id)
+        chat_id_str = str(chat.id)
+        key = (chat_id_str, user.id)
+
+        # Tính tốc độ hấp thụ năng lượng dựa trên cấp độ hiện tại của tu sĩ
+        cur_total_xp = _get_current_user_total_xp(chat_id_str, user.id)
+        cur_lvl, _, _, _ = get_level_info(cur_total_xp)
+        gain = get_energy_gain_per_msg(cur_lvl)
+
         with BUFFER_LOCK:
             if key in XP_WRITE_BUFFER:
-                XP_WRITE_BUFFER[key][0] += XP_PER_MSG
+                XP_WRITE_BUFFER[key][0] += gain
                 XP_WRITE_BUFFER[key][1] += 1
             else:
-                XP_WRITE_BUFFER[key] = [XP_PER_MSG, 1]
+                XP_WRITE_BUFFER[key] = [gain, 1]
 
 
 # ==============================================================================
-# LỆNH ẨN /buffxp & /bufflv (CHỈ CHAT CREATOR SỬ DỤNG, BÁO KẾT QUẢ QUA PM)
+# LỆNH ẨN /buffxp, /bufflv, /buffcanhgioi (CHỈ CREATOR / OWNER SỬ DỤNG)
 # ==============================================================================
 def _send_pm_notice(context: CallbackContext, user_id: int, text: str) -> bool:
     try:
@@ -389,7 +582,7 @@ def _resolve_creator_buff_args(
 ) -> Optional[Tuple[object, int, int, int, str]]:
     """
     Trả về (target_chat, target_chat_id, notify_user_id, target_user_id, raw_value_str)
-    nếu người gọi là Creator hợp lệ; ngược lại tự báo lỗi và trả về None.
+    nếu người gọi là Creator/Owner hợp lệ; ngược lại tự báo lỗi và trả về None.
     """
     chat = update.effective_chat
     user = update.effective_user
@@ -407,10 +600,10 @@ def _resolve_creator_buff_args(
         try:
             target_chat_id = int(args[0])
             target_id = int(args[1])
-            value_str = args[2]
+            value_str = " ".join(args[2:]).strip()
         except ValueError:
             message.reply_text(
-                "❌ <code>id_chat</code>, <code>id_tele</code> và giá trị nhập vào phải là số nguyên.",
+                "❌ <code>id_chat</code> và <code>id_tele</code> phải là số nguyên.",
                 parse_mode=ParseMode.HTML,
             )
             return None
@@ -418,13 +611,13 @@ def _resolve_creator_buff_args(
         try:
             target_chat = context.bot.get_chat(target_chat_id)
         except Exception:
-            message.reply_text("❌ Không tìm thấy nhóm này hoặc bot chưa có mặt trong nhóm.")
+            message.reply_text("❌ Không tìm thấy đạo tràng (nhóm) này hoặc bot chưa có mặt trong nhóm.")
             return None
 
-        if target_chat.type not in ("group", "supergroup") or not _is_chat_creator(
+        if target_chat.type not in ("group", "supergroup") or not _is_supreme_cultivator(
             target_chat, user.id
         ):
-            message.reply_text("⛔ Lệnh này chỉ dành cho Chủ sở hữu (Creator) của nhóm đó.")
+            message.reply_text("⛔ Lệnh này chỉ dành cho Thượng Thương Chi Thượng (Creator/Owner) của nhóm đó.")
             return None
 
         return target_chat, target_chat_id, user.id, target_id, value_str
@@ -436,7 +629,7 @@ def _resolve_creator_buff_args(
                 return None
             notify_user_id = creator_id
         else:
-            if not _is_chat_creator(chat, user.id):
+            if not _is_supreme_cultivator(chat, user.id):
                 return None
             notify_user_id = user.id
 
@@ -447,11 +640,11 @@ def _resolve_creator_buff_args(
         except Exception:
             pass
 
-        if not target_id or not value_str:
+        if not target_id or not value_str or not value_str.strip():
             _send_pm_notice(context, notify_user_id, group_usage_html)
             return None
 
-        return chat, chat.id, notify_user_id, target_id, value_str
+        return chat, chat.id, notify_user_id, target_id, value_str.strip()
 
     return None
 
@@ -465,12 +658,12 @@ def buffxp_command(update: Update, context: CallbackContext):
             "Cú pháp trong chat riêng:\n"
             "<code>/buffxp &lt;id_chat&gt; &lt;id_tele&gt; &lt;x&gt;</code>\n"
             "Hoặc dùng trực tiếp trong nhóm của bạn: <code>/buffxp @username/id x</code> (hoặc reply tin nhắn).\n"
-            "<i>(Số XP cộng thêm = x × 100)</i>"
+            "<i>(Lượng năng lượng ban tặng = x × 100)</i>"
         ),
         group_usage_html=(
             "⚠️ Sai cú pháp <code>/buffxp</code>!\n"
             "• Trong nhóm: <code>/buffxp @username_hoặc_id x</code> (hoặc reply tin nhắn + <code>/buffxp x</code>)\n"
-            "• Số XP cộng thêm = <code>x × 100</code>."
+            "• Lượng năng lượng ban tặng = <code>x × 100</code>."
         ),
     )
     if not resolved:
@@ -532,7 +725,7 @@ def buffxp_command(update: Update, context: CallbackContext):
                     _send_pm_notice(
                         context,
                         notify_user_id,
-                        "❌ Lỗi kết nối database khi cộng XP, vui lòng thử lại!",
+                        "❌ Lỗi kết nối database khi truyền công lực, vui lòng thử lại!",
                     )
                     return
             except Exception as exc:
@@ -544,7 +737,7 @@ def buffxp_command(update: Update, context: CallbackContext):
                 _send_pm_notice(
                     context,
                     notify_user_id,
-                    "❌ Không thể ghi XP vào database (giá trị vượt giới hạn lưu trữ).",
+                    "❌ Không thể ghi tu vi vào database (giá trị vượt giới hạn lưu trữ).",
                 )
                 return
             finally:
@@ -557,24 +750,146 @@ def buffxp_command(update: Update, context: CallbackContext):
         target_name = str(target_id)
 
     new_level, _, _, _ = get_level_info(new_total_xp)
-    new_realm = get_cultivation_realm(new_level)
+    _, full_realm, energy_unit = get_cultivation_details(new_level)
     target_mention = mention_html(target_id, html.escape(target_name))
     chat_title = html.escape(target_chat.title or str(target_chat_id))
 
     report_text = (
-        f"⚡ <b>BUFF XP THÀNH CÔNG</b>\n"
-        f"• Nhóm: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
-        f"• Thành viên: {target_mention} (<code>{target_id}</code>)\n"
-        f"• Đã cộng: <b>{x_val:,} × 100</b> = <code>{format_big_number(added_xp)}</code> XP\n"
-        f"• Tổng XP hiện tại: <code>{format_big_number(new_total_xp)}</code> XP\n"
-        f"• Cảnh giới mới: <b>Level {new_level} — {new_realm}</b>"
+        f"⚡ <b>BAN THƯỞNG {energy_unit.upper()} THÀNH CÔNG</b>\n"
+        f"• Đạo tràng: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
+        f"• Tu sĩ: {target_mention} (<code>{target_id}</code>)\n"
+        f"• Đã truyền: <b>{x_val:,} × 100</b> = <code>{format_big_number(added_xp)}</code> {energy_unit}\n"
+        f"• Tổng tích lũy: <code>{format_big_number(new_total_xp)}</code> {energy_unit}\n"
+        f"• Cảnh giới hiện tại: <b>Cấp {new_level} — {full_realm}</b>"
     )
 
     sent_pm = _send_pm_notice(context, notify_user_id, report_text)
     if not sent_pm and chat.type in ("group", "supergroup"):
         warn = context.bot.send_message(
             chat_id=chat.id,
-            text="⚠️ Đã buff XP xong nhưng tôi chưa thể nhắn tin riêng cho bạn. Hãy mở chat riêng với bot và bấm /start!",
+            text="⚠️ Đã truyền công lực xong nhưng chưa thể gửi mật thư cho bạn. Hãy mở chat riêng với bot và bấm /start!",
+            skip_cleanup=True,
+        )
+        if warn and context.job_queue:
+            context.job_queue.run_once(
+                _delete_msg_job,
+                when=10,
+                context=(chat.id, warn.message_id),
+            )
+
+
+def _apply_target_level_to_user(
+    update: Update,
+    context: CallbackContext,
+    target_chat,
+    target_chat_id: int,
+    notify_user_id: int,
+    target_id: int,
+    target_lv: int,
+    header_title: str,
+):
+    """Hàm dùng chung để đẩy tu sĩ lên mốc cấp độ target_lv."""
+    chat = update.effective_chat
+    required_total_xp = total_xp_to_reach_level(target_lv)
+    key = (str(target_chat_id), target_id)
+
+    with BUFFER_LOCK:
+        pending = XP_WRITE_BUFFER.pop(key, [0, 0])
+
+    with RANK_DB_LOCK:
+        for attempt in range(2):
+            try:
+                rank_row = (
+                    SESSION.query(GroupUserRank)
+                    .filter(
+                        GroupUserRank.chat_id == str(target_chat_id),
+                        GroupUserRank.user_id == target_id,
+                    )
+                    .first()
+                )
+                old_xp = (int(rank_row.xp or 0) if rank_row else 0) + pending[0]
+                old_lv, _, _, _ = get_level_info(old_xp)
+                _, _, energy_unit = get_cultivation_details(target_lv)
+
+                if old_xp >= required_total_xp:
+                    if rank_row:
+                        rank_row.xp = Decimal(old_xp)
+                        rank_row.messages = int(rank_row.messages or 0) + pending[1]
+                    SESSION.commit()
+                    _send_pm_notice(
+                        context,
+                        notify_user_id,
+                        f"ℹ️ Tu sĩ <code>{target_id}</code> hiện đã đạt <b>Cấp {old_lv}</b> "
+                        f"(<code>{format_big_number(old_xp)} {energy_unit}</code>), cao hơn hoặc bằng mốc <b>Cấp {target_lv}</b>.",
+                    )
+                    return
+
+                added_xp = required_total_xp - old_xp
+                if not rank_row:
+                    rank_row = GroupUserRank(
+                        str(target_chat_id),
+                        target_id,
+                        xp=Decimal(required_total_xp),
+                        messages=pending[1],
+                    )
+                    SESSION.add(rank_row)
+                else:
+                    rank_row.xp = Decimal(required_total_xp)
+                    rank_row.messages = int(rank_row.messages or 0) + pending[1]
+                SESSION.commit()
+                break
+            except (OperationalError, PendingRollbackError):
+                SESSION.rollback()
+                SESSION.remove()
+                if attempt == 1:
+                    with BUFFER_LOCK:
+                        XP_WRITE_BUFFER[key] = pending
+                    _send_pm_notice(
+                        context,
+                        notify_user_id,
+                        "❌ Lỗi kết nối database khi đột phá cảnh giới, vui lòng thử lại!",
+                    )
+                    return
+            except Exception as exc:
+                LOGGER.warning(f"Lỗi khi cập nhật cấp độ/cảnh giới: {exc}")
+                SESSION.rollback()
+                SESSION.remove()
+                with BUFFER_LOCK:
+                    XP_WRITE_BUFFER[key] = pending
+                _send_pm_notice(
+                    context,
+                    notify_user_id,
+                    "❌ Không thể cập nhật tu vi vào database.",
+                )
+                return
+            finally:
+                SESSION.remove()
+
+    try:
+        target_member = target_chat.get_member(target_id)
+        target_name = target_member.user.full_name or target_member.user.first_name
+    except Exception:
+        target_name = str(target_id)
+
+    new_level, _, _, _ = get_level_info(required_total_xp)
+    _, full_realm, energy_unit = get_cultivation_details(new_level)
+    target_mention = mention_html(target_id, html.escape(target_name))
+    chat_title = html.escape(target_chat.title or str(target_chat_id))
+
+    report_text = (
+        f"🚀 <b>{html.escape(header_title)}</b>\n"
+        f"• Đạo tràng: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
+        f"• Tu sĩ: {target_mention} (<code>{target_id}</code>)\n"
+        f"• Cảnh giới: Cấp {old_lv} ➔ <b>Cấp {new_level} ({full_realm})</b>\n"
+        f"• {energy_unit} đã bù thêm: <code>+{format_big_number(added_xp)}</code> {energy_unit}\n"
+        f"• Tổng tích lũy hiện tại: <code>{format_big_number(required_total_xp)}</code> {energy_unit}"
+    )
+
+    sent_pm = _send_pm_notice(context, notify_user_id, report_text)
+    if not sent_pm and chat.type in ("group", "supergroup"):
+        warn = context.bot.send_message(
+            chat_id=chat.id,
+            text="⚠️ Đã đột phá cảnh giới xong nhưng chưa thể gửi mật thư cho bạn. Hãy mở chat riêng với bot và bấm /start!",
             skip_cleanup=True,
         )
         if warn and context.job_queue:
@@ -604,7 +919,6 @@ def bufflv_command(update: Update, context: CallbackContext):
     if not resolved:
         return
 
-    chat = update.effective_chat
     target_chat, target_chat_id, notify_user_id, target_id, lv_str = resolved
 
     try:
@@ -615,121 +929,69 @@ def bufflv_command(update: Update, context: CallbackContext):
         _send_pm_notice(
             context,
             notify_user_id,
-            "❌ Cấp độ muốn buff đến phải là số nguyên từ <code>1</code> đến <code>100,000</code>.",
+            "❌ Cấp độ muốn đột phá đến phải là số nguyên từ <code>1</code> đến <code>100,000</code>.",
         )
         return
 
-    required_total_xp = total_xp_to_reach_level(target_lv)
-    key = (str(target_chat_id), target_id)
-
-    with BUFFER_LOCK:
-        pending = XP_WRITE_BUFFER.pop(key, [0, 0])
-
-    with RANK_DB_LOCK:
-        for attempt in range(2):
-            try:
-                rank_row = (
-                    SESSION.query(GroupUserRank)
-                    .filter(
-                        GroupUserRank.chat_id == str(target_chat_id),
-                        GroupUserRank.user_id == target_id,
-                    )
-                    .first()
-                )
-                old_xp = (int(rank_row.xp or 0) if rank_row else 0) + pending[0]
-                old_lv, _, _, _ = get_level_info(old_xp)
-
-                if old_xp >= required_total_xp:
-                    if rank_row:
-                        rank_row.xp = Decimal(old_xp)
-                        rank_row.messages = int(rank_row.messages or 0) + pending[1]
-                    SESSION.commit()
-                    _send_pm_notice(
-                        context,
-                        notify_user_id,
-                        f"ℹ️ Thành viên <code>{target_id}</code> hiện đã ở <b>Level {old_lv}</b> "
-                        f"(<code>{format_big_number(old_xp)} XP</code>), cao hơn hoặc bằng mức Level <b>{target_lv}</b>.",
-                    )
-                    return
-
-                added_xp = required_total_xp - old_xp
-                if not rank_row:
-                    rank_row = GroupUserRank(
-                        str(target_chat_id),
-                        target_id,
-                        xp=Decimal(required_total_xp),
-                        messages=pending[1],
-                    )
-                    SESSION.add(rank_row)
-                else:
-                    rank_row.xp = Decimal(required_total_xp)
-                    rank_row.messages = int(rank_row.messages or 0) + pending[1]
-                SESSION.commit()
-                break
-            except (OperationalError, PendingRollbackError):
-                SESSION.rollback()
-                SESSION.remove()
-                if attempt == 1:
-                    with BUFFER_LOCK:
-                        XP_WRITE_BUFFER[key] = pending
-                    _send_pm_notice(
-                        context,
-                        notify_user_id,
-                        "❌ Lỗi kết nối database khi buff cấp độ, vui lòng thử lại!",
-                    )
-                    return
-            except Exception as exc:
-                LOGGER.warning(f"Lỗi khi bufflv: {exc}")
-                SESSION.rollback()
-                SESSION.remove()
-                with BUFFER_LOCK:
-                    XP_WRITE_BUFFER[key] = pending
-                _send_pm_notice(
-                    context,
-                    notify_user_id,
-                    "❌ Không thể cập nhật cấp độ vào database.",
-                )
-                return
-            finally:
-                SESSION.remove()
-
-    try:
-        target_member = target_chat.get_member(target_id)
-        target_name = target_member.user.full_name or target_member.user.first_name
-    except Exception:
-        target_name = str(target_id)
-
-    new_level, _, _, _ = get_level_info(required_total_xp)
-    new_realm = get_cultivation_realm(new_level)
-    target_mention = mention_html(target_id, html.escape(target_name))
-    chat_title = html.escape(target_chat.title or str(target_chat_id))
-
-    report_text = (
-        f"🚀 <b>BUFF CẤP ĐỘ THÀNH CÔNG</b>\n"
-        f"• Nhóm: <b>{chat_title}</b> (<code>{target_chat_id}</code>)\n"
-        f"• Thành viên: {target_mention} (<code>{target_id}</code>)\n"
-        f"• Cấp độ: Level {old_lv} ➔ <b>Level {new_level} ({new_realm})</b>\n"
-        f"• XP đã bù thêm: <code>+{format_big_number(added_xp)}</code> XP\n"
-        f"• Tổng XP hiện tại: <code>{format_big_number(required_total_xp)}</code> XP"
+    _apply_target_level_to_user(
+        update=update,
+        context=context,
+        target_chat=target_chat,
+        target_chat_id=target_chat_id,
+        notify_user_id=notify_user_id,
+        target_id=target_id,
+        target_lv=target_lv,
+        header_title="ĐỘT PHÁ CẤP ĐỘ THÀNH CÔNG",
     )
 
-    sent_pm = _send_pm_notice(context, notify_user_id, report_text)
-    if not sent_pm and chat.type in ("group", "supergroup"):
-        warn = context.bot.send_message(
-            chat_id=chat.id,
-            text="⚠️ Đã buff cấp độ xong nhưng tôi chưa thể nhắn tin riêng cho bạn. Hãy mở chat riêng với bot và bấm /start!",
-            skip_cleanup=True,
+
+def buffcanhgioi_command(update: Update, context: CallbackContext):
+    """Lệnh ẩn /buffcanhgioi: Buff tu sĩ lên cấp độ khởi đầu của cảnh giới chỉ định."""
+    resolved = _resolve_creator_buff_args(
+        update=update,
+        context=context,
+        cmd_name="buffcanhgioi",
+        private_usage_html=(
+            "Cú pháp trong chat riêng:\n"
+            "<code>/buffcanhgioi &lt;id_chat&gt; &lt;id_tele&gt; &lt;tên cảnh giới&gt;</code>\n"
+            "Hoặc dùng trực tiếp trong nhóm: <code>/buffcanhgioi @username/id &lt;tên cảnh giới&gt;</code>\n"
+            "• Ví dụ: <code>Tiên Đế</code>, <code>Chuẩn Tiên Đế</code>, <code>Tiên Vương</code>, <code>Chí Tôn</code>, <code>Hư Đạo</code>, <code>Động Thiên</code>..."
+        ),
+        group_usage_html=(
+            "⚠️ Sai cú pháp <code>/buffcanhgioi</code>!\n"
+            "• Trong nhóm: <code>/buffcanhgioi @username_hoặc_id &lt;tên cảnh giới&gt;</code> (hoặc reply tin nhắn + <code>/buffcanhgioi &lt;tên cảnh giới&gt;</code>)\n"
+            "• Ví dụ: <code>/buffcanhgioi @user Tiên Đế</code> hoặc <code>/buffcanhgioi @user Chí Tôn</code>."
+        ),
+    )
+    if not resolved:
+        return
+
+    target_chat, target_chat_id, notify_user_id, target_id, realm_query = resolved
+    matched = resolve_realm_by_query(realm_query)
+    if not matched:
+        _send_pm_notice(
+            context,
+            notify_user_id,
+            f"❌ Không nhận diện được cảnh giới <code>{html.escape(realm_query)}</code>.\n"
+            f"• Các cảnh giới hỗ trợ: <i>Bàn Huyết, Động Thiên, Hóa Linh, Minh Văn, Liệt Trận, Tôn Giả, Thần Hỏa, Chân Nhất, Thánh Tế, Thiên Thần, Hư Đạo, Trảm Ngã, Độn Nhất, Chí Tôn, Chân Tiên, Tiên Vương, Chuẩn Tiên Đế, Tiên Đế</i>.",
         )
-        if warn and context.job_queue:
-            context.job_queue.run_once(
-                _delete_msg_job,
-                when=10,
-                context=(chat.id, warn.message_id),
-            )
+        return
+
+    min_lv, matched_title, _ = matched
+    _apply_target_level_to_user(
+        update=update,
+        context=context,
+        target_chat=target_chat,
+        target_chat_id=target_chat_id,
+        notify_user_id=notify_user_id,
+        target_id=target_id,
+        target_lv=min_lv,
+        header_title=f"PHI THĂNG {matched_title.upper()}",
+    )
 
 
 # ==============================================================================
-# CƠ CHẾ RENDER & CHỈNH SỬA THẺ CẤP ĐỘ (SỬA LỆCH + XOAY VÒNG 3 API ẢNH)
+# CƠ CHẾ RENDER & CHỈNH SỬA THẺ CẤP ĐỘ (GIỮ NGUYÊN ĐỂ MỞ KHÓA KHI CẦN)
 # ==============================================================================
 FONT_CACHE_DIR = os.path.join("FallenRobot", "resources", "fonts")
 FONT_URLS = {
@@ -981,10 +1243,6 @@ def _draw_infinity_symbol(
 def _try_api_refine_rank_card(
     bot, raw_jpg_bytes: bytes, prompt_desc: str
 ) -> Optional[bytes]:
-    """
-    Xoay vòng 3 API chỉnh sửa/render ảnh (Pollinations AI, Cloudflare Workers AI, HuggingFace)
-    để tinh chỉnh ánh sáng/hòa trộn thẻ cấp độ và báo lỗi về Owner nếu key hỏng.
-    """
     global _IMG_API_INDEX
 
     def _call_pollinations() -> Tuple[Optional[bytes], Optional[str]]:
@@ -1092,10 +1350,6 @@ def generate_anime_rank_card(
     bot=None,
     use_external_api: bool = False,
 ) -> BytesIO:
-    """
-    Vẽ thẻ cấp độ với tọa độ đã hiệu chỉnh chuẩn khớp khung (1200x410),
-    hỗ trợ tùy chọn hậu xử lý qua xoay vòng 3 API ảnh (Pollinations / Cloudflare / HuggingFace).
-    """
     W, H = 1200, 410
     cached_bg = _get_cached_rank_bg(W, H)
     has_custom_bg = cached_bg is not None
@@ -1114,7 +1368,6 @@ def generate_anime_rank_card(
 
     draw = ImageDraw.Draw(card)
 
-    # 1. Căn chỉnh khung Avatar tròn bên trái chuẩn tâm
     av_size = _AVATAR_SIZE
     av_x, av_y = 66, 94
 
@@ -1126,7 +1379,7 @@ def generate_anime_rank_card(
             width=5,
         )
 
-    clean_name = _normalize_vn_text(name) or "Thành viên"
+    clean_name = _normalize_vn_text(name) or "Tu Sĩ"
 
     avatar_img = None
     if avatar_bytes:
@@ -1166,7 +1419,6 @@ def generate_anime_rank_card(
         fill=(34, 197, 94, 255),
     )
 
-    # 2. Căn chỉnh tên hiển thị (giới hạn chiều rộng 330px để không đè sang cột LVL/RANK)
     display_name = clean_name if len(clean_name) <= 18 else clean_name[:17] + "…"
     name_x = 308
     max_name_width = 330
@@ -1198,7 +1450,6 @@ def generate_anime_rank_card(
         -90,
     )
 
-    # 3. Căn chỉnh chuẩn tọa độ LVL, RANK và XP (tự co cỡ chữ nếu số quá dài)
     lvl_str = str(level)
     rank_str = str(rank_pos)
     num_size = 52 if max(len(lvl_str), len(rank_str)) <= 3 else 42
@@ -1255,7 +1506,6 @@ def generate_anime_rank_card(
                 stroke_width=4,
             )
         else:
-            # Căn giữa LVL quanh tâm x=824 và RANK quanh tâm x=995 để không lệch khung
             w_lvl = _measure_text_width(draw, lvl_str, font_num)
             w_rnk = _measure_text_width(draw, rank_str, font_num)
             _draw_glow_text(
@@ -1339,13 +1589,13 @@ def generate_anime_rank_card(
             _draw_glow_text(
                 card,
                 (right_align_x - 160, 206),
-                "∞ / ∞ XP",
+                "∞ / ∞",
                 font_xp,
                 (248, 250, 252, 255),
                 (147, 197, 253, 185),
             )
         else:
-            xp_text = f"{format_big_number(cur_xp)} / {format_big_number(req_xp)} XP"
+            xp_text = f"{format_big_number(cur_xp)} / {format_big_number(req_xp)}"
             w_xp = _measure_text_width(draw, xp_text, font_xp)
             _draw_glow_text(
                 card,
@@ -1356,7 +1606,6 @@ def generate_anime_rank_card(
                 (147, 197, 253, 185),
             )
 
-    # 4. Thanh tiến trình XP căn lề khớp rãnh khung
     bar_x1, bar_y1 = 304, 269
     bar_x2, bar_y2 = 1090, 311
 
@@ -1399,7 +1648,6 @@ def generate_anime_rank_card(
     card.convert("RGB").save(bio, format="JPEG", quality=88, optimize=True)
     raw_bytes = bio.getvalue()
 
-    # Tùy chọn hậu xử lý qua xoay vòng 3 API chỉnh sửa ảnh (Pollinations / Cloudflare / HuggingFace)
     if use_external_api:
         prompt_desc = (
             f"Clean anime gaming rank banner card for {clean_name}, level {level}, "
@@ -1417,7 +1665,7 @@ def generate_anime_rank_card(
 
 
 # ==============================================================================
-# LỆNH /rank (GIỮ NGUYÊN TEXT, TẠM KHÓA GỬI THẺ ẢNH) & LỆNH /top
+# LỆNH /rank (ĐẠI ĐẠO TU TIÊN) & LỆNH /top (BẢNG PHONG THẦN)
 # ==============================================================================
 def rank_command(update: Update, context: CallbackContext):
     chat = update.effective_chat
@@ -1425,13 +1673,13 @@ def rank_command(update: Update, context: CallbackContext):
     message = update.effective_message
 
     if chat.type == "private":
-        message.reply_text("Lệnh /rank chỉ sử dụng được trong nhóm chat!")
+        message.reply_text("Lệnh /rank chỉ có thể vận chuyển linh lực trong đạo tràng (nhóm chat)!")
         return
 
     target_id = user.id
-    is_creator = _is_chat_creator(chat, target_id)
+    is_supreme = _is_supreme_cultivator(chat, target_id)
 
-    if not is_creator:
+    if not is_supreme:
         now = time.time()
         cd_key = (chat.id, target_id)
         with _RANK_COOLDOWN_LOCK:
@@ -1440,7 +1688,7 @@ def rank_command(update: Update, context: CallbackContext):
             if elapsed < RANK_COOLDOWN_SECONDS:
                 wait_sec = int(RANK_COOLDOWN_SECONDS - elapsed) + 1
                 warn_msg = message.reply_text(
-                    f"⏳ Vui lòng đợi <b>{wait_sec} giây</b> nữa mới có thể xem lại tu vi!",
+                    f"⏳ Đạo hữu hãy điều tức thêm <b>{wait_sec} giây</b> nữa mới có thể nội thị Đại Đạo!",
                     parse_mode=ParseMode.HTML,
                     skip_cleanup=True,
                 )
@@ -1481,7 +1729,7 @@ def rank_command(update: Update, context: CallbackContext):
                 total_xp = db_xp + pending_xp
                 msg_count = db_msgs + pending_msgs
 
-                if is_creator:
+                if is_supreme:
                     rank_pos = 1
                 else:
                     higher_count = (
@@ -1499,52 +1747,57 @@ def rank_command(update: Update, context: CallbackContext):
                 SESSION.remove()
                 if attempt == 1:
                     message.reply_text(
-                        "Kết nối cơ sở dữ liệu tạm gián đoạn, vui lòng thử lại sau vài giây!"
+                        "Thiên địa linh mạch tạm thời dao động, đạo hữu vui lòng thử lại sau vài nhịp thở!"
                     )
                     return
             finally:
                 SESSION.remove()
 
-    if is_creator:
-        level = 999
+    if is_supreme:
+        level = 9999
         cur_xp = 1
         req_xp = 1
         rem_msgs = 0
-        realm_title = "Tiên Đế"
-        perm_text = "👑 Chủ sở hữu Group (Creator)"
+        full_realm_str = "Tế Đạo Chi Thượng"
+        energy_unit = "Hỗn Độn Khí"
+        perm_text = "👑 Thượng Thương Chi Thượng"
     else:
         level, cur_xp, req_xp, rem_msgs = get_level_info(total_xp)
-        realm_title = get_cultivation_realm(level)
+        _, full_realm_str, energy_unit = get_cultivation_details(level)
 
         if is_user_admin(chat, target_id):
-            perm_text = "🛡️ Quản trị viên (Admin)"
+            perm_text = "⚡ Thiên Ý"
         elif is_approved(chat.id, target_id):
-            perm_text = "🛡 Toàn quyền (Whitelist VIP)"
+            perm_text = "🔥 Nghịch Mệnh Giả"
         else:
-            perm_text = "👤 Thành viên thường"
+            perm_text = "🌿 Tu Sĩ"
 
     display_name = user.full_name or user.first_name or str(target_id)
     user_link = mention_html(target_id, html.escape(display_name))
 
-    if is_creator:
+    if is_supreme:
         caption = (
-            f"🎖 <b>THẺ CẤP ĐỘ TU TIÊN</b>\n"
-            f"👤 {user_link} — Level ♾️ — <b>Tiên Đế</b> 👑 (Hạng #1)\n"
-            f"✨ XP: <b>♾️ / ♾️ xp</b> ({msg_count:,} tin)\n"
-            f"🔓 Quyền: {perm_text}\n\n"
-            f"⏱ <i>Thông tin tự xóa sau 15 giây.</i>"
+            f"🌌 <b>ĐẠI ĐẠO</b>\n"
+            f"👤 Đạo hữu: {user_link} • Hạng <b>#1</b>\n"
+            f"🏔 Cảnh giới: <b>{full_realm_str}</b> 👑\n"
+            f"⚜️ Cấp độ: <b>♾️</b>\n"
+            f"✨ {energy_unit}: <b>♾️ / ♾️</b> ({msg_count:,} đạo âm)\n"
+            f"🔮 Đạo vị: {perm_text}\n\n"
+            f"⏱ <i>Đạo vận tự tiêu tán sau 15 giây.</i>"
         )
     else:
+        gain_now = get_energy_gain_per_msg(level)
         caption = (
-            f"🎖 <b>THẺ CẤP ĐỘ TU TIÊN</b>\n"
-            f"👤 {user_link} — Level {level} — <b>{realm_title}</b> 👑 (Hạng #{rank_pos})\n"
-            f"✨ XP: <b>{format_big_number(cur_xp)} / {format_big_number(req_xp)} xp</b> "
-            f"({msg_count:,} tin • còn <b>{rem_msgs:,}</b> tin lên Lv.{level + 1})\n"
-            f"🔓 Quyền: {perm_text}\n\n"
-            f"⏱ <i>Thông tin tự xóa sau 15 giây.</i>"
+            f"🌌 <b>ĐẠI ĐẠO</b>\n"
+            f"👤 Đạo hữu: {user_link} • Hạng <b>#{rank_pos}</b>\n"
+            f"🏔 Cảnh giới: <b>{full_realm_str}</b>\n"
+            f"⚜️ Cấp độ: <b>Cấp {level}</b>\n"
+            f"✨ {energy_unit}: <b>{format_big_number(cur_xp)} / {format_big_number(req_xp)}</b> "
+            f"(+{gain_now}/tin • {msg_count:,} đạo âm • cần <b>{rem_msgs:,}</b> đạo âm đột phá Cấp {level + 1})\n"
+            f"🔮 Đạo vị: {perm_text}\n\n"
+            f"⏱ <i>Đạo vận tự tiêu tán sau 15 giây.</i>"
         )
 
-    # Tạm khóa gửi thẻ ảnh (giữ nguyên toàn bộ code vẽ & xoay vòng API ảnh để mở khóa sau)
     if ENABLE_RANK_CARD_IMAGE:
         avatar_bytes = _get_cached_user_avatar(context.bot, target_id)
         with _RANK_RENDER_SEMAPHORE:
@@ -1555,7 +1808,7 @@ def rank_command(update: Update, context: CallbackContext):
                 cur_xp=cur_xp,
                 req_xp=req_xp,
                 avatar_bytes=avatar_bytes,
-                is_creator=is_creator,
+                is_creator=is_supreme,
                 bot=context.bot,
                 use_external_api=True,
             )
@@ -1587,7 +1840,7 @@ def top_rank_command(update: Update, context: CallbackContext):
     message = update.effective_message
 
     if chat.type == "private":
-        message.reply_text("Lệnh /top chỉ sử dụng được trong nhóm chat!")
+        message.reply_text("Lệnh /top chỉ sử dụng được trong đạo tràng (nhóm chat)!")
         return
 
     flush_xp_buffer_to_db()
@@ -1603,22 +1856,22 @@ def top_rank_command(update: Update, context: CallbackContext):
             )
         except (OperationalError, PendingRollbackError):
             SESSION.rollback()
-            message.reply_text("Lỗi kết nối cơ sở dữ liệu, vui lòng thử lại sau!")
+            message.reply_text("Thiên địa linh mạch tạm gián đoạn, vui lòng thử lại sau!")
             return
         finally:
             SESSION.remove()
 
     if not top_rows:
-        message.reply_text("Chưa có dữ liệu tu luyện nào trong nhóm này!")
+        message.reply_text("Đạo tràng này hiện chưa có tu sĩ nào lưu danh!")
         return
 
     medals = ["🥇", "🥈", "🥉"]
-    lines = [f"🏆 <b>BẢNG XẾP HẠNG TU TIÊN — {html.escape(chat.title or '')}</b>\n"]
+    lines = [f"🏆 <b>BẢNG XẾP HẠNG ĐẠI ĐẠO — {html.escape(chat.title or '')}</b>\n"]
 
     for idx, row in enumerate(top_rows, start=1):
         uid = int(row.user_id)
         xp_val = int(row.xp or 0)
-        is_creator = _is_chat_creator(chat, uid)
+        is_supreme = _is_supreme_cultivator(chat, uid)
 
         try:
             member = chat.get_member(uid)
@@ -1629,16 +1882,18 @@ def top_rank_command(update: Update, context: CallbackContext):
         prefix = medals[idx - 1] if idx <= 3 else f"<b>#{idx}</b>"
         user_tag = mention_html(uid, html.escape(u_name))
 
-        if is_creator:
-            lines.append(f"{prefix} {user_tag} — Level ♾️ (<b>Tiên Đế</b> 👑)")
+        if is_supreme:
+            lines.append(
+                f"{prefix} {user_tag} — Cấp ♾️ • <b>Tế Đạo Chi Thượng</b> 👑 (<code>♾️ Hỗn Độn Khí</code>)"
+            )
         else:
             lvl, _, _, _ = get_level_info(xp_val)
-            realm = get_cultivation_realm(lvl)
+            _, full_realm, energy_unit = get_cultivation_details(lvl)
             lines.append(
-                f"{prefix} {user_tag} — Lv.{lvl} (<b>{realm}</b>) • <code>{format_big_number(xp_val)} XP</code>"
+                f"{prefix} {user_tag} — Cấp {lvl} ({full_realm}) • <code>{format_big_number(xp_val)} {energy_unit}</code>"
             )
 
-    lines.append("\n⏱ <i>Bảng xếp hạng tự xóa sau 25 giây.</i>")
+    lines.append("\n⏱ <i>Bảng xếp hạng tự tiêu tán sau 25 giây.</i>")
     sent = message.reply_text(
         "\n".join(lines),
         parse_mode=ParseMode.HTML,
@@ -1654,15 +1909,16 @@ def top_rank_command(update: Update, context: CallbackContext):
 
 
 __help__ = """
-*Hệ thống Tu Tiên & Bảng xếp hạng tương tác trong nhóm:*
+*Hệ thống Đại Đạo Tu Tiên (Thế Giới Hoàn Mỹ) & Bảng Xếp Hạng:*
 
- ❍ /rank*:* Xem cấp độ, cảnh giới tu luyện, điểm XP và thứ hạng hiện tại của bạn (tự xóa sau 15 giây).
- ❍ /top*:* Xem Top 10 thành viên có cảnh giới tu luyện cao nhất trong nhóm (tự xóa sau 25 giây).
+ ❍ /rank*:* Nội thị Đại Đạo của bản thân: Cảnh giới, Cấp độ, Linh Khí/Thần Tinh/Tiên Khí/Hỗn Độn Khí và Đạo vị (tự xóa sau 15 giây).
+ ❍ /top (hoặc /bxh)*:* Xem Top 10 tu sĩ có tu vi cao nhất trong đạo tràng (tự xóa sau 25 giây).
 
-*Cơ chế tu luyện:*
- • Mỗi tin nhắn hợp lệ trong nhóm nhận được *15 XP*.
- • Lượng XP cần để đột phá cấp $n$: `100 + 20×(n-1) + 5×(n-1)²`.
- • Mỗi 10 cấp độ sẽ bước sang một cảnh giới mới từ *Phàm Nhân* đến *Tiên Đế*.
+*Hệ thống Cảnh Giới (Cấp 1 ➔ Cấp 999):*
+ • *Phàm Cảnh (Cấp 1–399 • Linh Khí):* Bàn Huyết ➔ Động Thiên ➔ Hóa Linh ➔ Minh Văn ➔ Liệt Trận ➔ Tôn Giả.
+ • *Thần Cảnh (Cấp 400–799 • Thần Tinh):* Thần Hỏa ➔ Chân Nhất ➔ Thánh Tế ➔ Thiên Thần ➔ Hư Đạo ➔ Trảm Ngã ➔ Độn Nhất ➔ Chí Tôn.
+ • *Tiên Đạo (Cấp 800–999+ • Tiên Khí / Hỗn Độn Khí):* Chân Tiên ➔ Tiên Vương ➔ Chuẩn Tiên Đế ➔ *Tiên Đế (Cấp 999)*.
+ • *Tốc độ hấp thụ:* Cấp càng cao, lượng năng lượng hấp thụ mỗi tin nhắn càng lớn (`15 + (Cấp // 10) × 5`, tối đa `500/tin`).
 """
 
 __mod_name__ = "Tu Tiên"
@@ -1679,6 +1935,9 @@ BUFFXP_HANDLER = CommandHandler(
 BUFFLV_HANDLER = CommandHandler(
     "bufflv", bufflv_command, run_async=True
 )
+BUFFCANHGIOI_HANDLER = CommandHandler(
+    "buffcanhgioi", buffcanhgioi_command, run_async=True
+)
 XP_TRACKER_HANDLER = MessageHandler(
     Filters.all & ~Filters.status_update,
     count_xp_activity,
@@ -1689,6 +1948,7 @@ dispatcher.add_handler(RANK_HANDLER)
 dispatcher.add_handler(TOP_RANK_HANDLER)
 dispatcher.add_handler(BUFFXP_HANDLER)
 dispatcher.add_handler(BUFFLV_HANDLER)
+dispatcher.add_handler(BUFFCANHGIOI_HANDLER)
 dispatcher.add_handler(XP_TRACKER_HANDLER, 12)
 
 if updater and updater.job_queue:
