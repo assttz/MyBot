@@ -13,12 +13,12 @@ from FallenRobot.modules.sql import SESSION
 from FallenRobot.modules.sql.users_sql import ChatMembers
 
 # ==============================================================================
-# CẤU HÌNH TAG ALL (CÓ THỂ ĐIỀU CHỈNH DỄ DÀNG)
+# CẤU HÌNH TAG ALL RIÊNG TƯ (PM CÁ NHÂN + GHOST PING TỰ XÓA SAU 2 GIÂY)
 # ==============================================================================
-TAG_BATCH_SIZE = 5               # Số người được tag mỗi tin nhắn
-TAG_BATCH_DELAY = 1.5            # Giãn cách gửi giữa các lượt (giây)
+TAG_BATCH_SIZE = 50              # Gộp tối đa 50 thẻ ẩn nếu cần Ghost Ping
+PM_SEND_DELAY = 0.05             # Giãn cách gửi PM (20 tin/giây, an toàn với Flood Limit)
+GHOST_PING_DELETE_SECONDS = 2.0  # Tự xóa tin nhắn Ghost Ping trong nhóm sau 2 giây
 TAGALL_COOLDOWN_SECONDS = 60.0   # Thời gian hồi chiêu giữa 2 lần dùng /tagall (giây)
-AUTO_DELETE_TAG_SECONDS = 600    # Tự động xóa các tin nhắn tag sau 10 phút (600 giây)
 MAX_COOLDOWN_ENTRIES = 1000
 
 ACTIVE_TAGALL_CHATS: Set[int] = set()
@@ -27,7 +27,6 @@ TAGALL_COOLDOWN: Dict[int, float] = {}
 
 
 def _prune_tagall_cooldown(now: float):
-    """Dọn dẹp các mục cooldown đã quá hạn TTL; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
     expired = [
         cid for cid, ts in TAGALL_COOLDOWN.items() if (now - ts) >= TAGALL_COOLDOWN_SECONDS
     ]
@@ -40,8 +39,7 @@ def _prune_tagall_cooldown(now: float):
             TAGALL_COOLDOWN.pop(cid, None)
 
 
-def _auto_delete_tag_messages(context: CallbackContext):
-    """Tự động xóa toàn bộ các tin nhắn tag trong nhóm sau khi hết thời gian hẹn giờ."""
+def _delete_messages_job(context: CallbackContext):
     job_data = context.job.context or {}
     chat_id = job_data.get("chat_id")
     message_ids = job_data.get("message_ids", [])
@@ -56,11 +54,22 @@ def _auto_delete_tag_messages(context: CallbackContext):
             pass
 
 
+def _build_message_link(chat, message_id: Optional[int] = None) -> str:
+    """Tạo liên kết dẫn thẳng tới nhóm hoặc tin nhắn được reply."""
+    if getattr(chat, "username", None):
+        if message_id:
+            return f"https://t.me/{chat.username}/{message_id}"
+        return f"https://t.me/{chat.username}"
+    # Siêu nhóm riêng tư (-100xxxxxxxxxx)
+    cid_str = str(chat.id)
+    if cid_str.startswith("-100") and message_id:
+        internal_id = cid_str[4:]
+        return f"https://t.me/c/{internal_id}/{message_id}"
+    return ""
+
+
 def _collect_regular_member_ids(chat) -> List[int]:
-    """
-    Thu thập ID các thành viên thường trong nhóm từ cơ sở dữ liệu PostgreSQL.
-    Tự động loại bỏ toàn bộ Quản trị viên (Admins/Creator), Bots và hệ thống 777000.
-    """
+    """Thu thập ID thành viên thường trong nhóm (loại trừ Admin, Creator, Bots)."""
     admin_ids: Set[int] = set()
     try:
         for adm in chat.get_administrators():
@@ -111,19 +120,17 @@ def tagall_command(update: Update, context: CallbackContext):
         message.reply_text("Chỉ Quản trị viên mới có quyền sử dụng lệnh /tagall!")
         return
 
-    # Trích xuất nội dung thông báo trước khi xóa tin nhắn lệnh
+    reply_msg = message.reply_to_message
+    reply_to_id = reply_msg.message_id if reply_msg else None
     raw_args = (message.text or "").split(None, 1)
     reason = raw_args[1].strip() if len(raw_args) > 1 else ""
-    if not reason and message.reply_to_message:
-        reason = (
-            message.reply_to_message.text
-            or message.reply_to_message.caption
-            or ""
-        ).strip()
+
+    if not reason and reply_msg:
+        reason = (reply_msg.text or reply_msg.caption or "").strip()
     if not reason:
         reason = "Thông báo từ Quản trị viên!"
 
-    # Xóa tin nhắn lệnh /tagall của Admin trong nhóm để giữ khung chat sạch sẽ
+    # Xóa lệnh /tagall của Admin trong nhóm ngay lập tức
     try:
         message.delete()
     except Exception:
@@ -159,31 +166,31 @@ def tagall_command(update: Update, context: CallbackContext):
         TAGALL_COOLDOWN[chat.id] = now
 
     pm_status_msg = None
-    sent_tag_msg_ids: List[int] = []
+    pm_sent_count = 0
+    ghost_ping_ids: List[int] = []
+    ghost_msg_ids: List[int] = []
     cancelled = False
 
     try:
-        # Gửi thông báo vào chat riêng của Admin dùng lệnh
         try:
             pm_status_msg = context.bot.send_message(
                 chat_id=user.id,
-                text="📢 Đang tag tất cả thành viên trong nhóm",
+                text="📢 Đang gửi thông báo riêng tư tới các thành viên trong nhóm...",
             )
         except (Unauthorized, BadRequest):
-            # Admin chưa từng nhắn tin riêng (/start) với bot
             warn_msg = context.bot.send_message(
                 chat_id=chat.id,
                 text=(
                     f"⚠️ <a href='tg://user?id={user.id}'>{html.escape(user.first_name)}</a> "
-                    f"vui lòng nhắn tin riêng với tôi (/start) trước để nhận thông báo trạng thái tag!"
+                    f"vui lòng nhắn tin riêng với tôi (/start) trước để sử dụng lệnh này!"
                 ),
                 parse_mode=ParseMode.HTML,
                 skip_cleanup=True,
             )
             if warn_msg and context.job_queue:
                 context.job_queue.run_once(
-                    _auto_delete_tag_messages,
-                    when=15,
+                    _delete_messages_job,
+                    when=10,
                     context={"chat_id": chat.id, "message_ids": [warn_msg.message_id]},
                 )
             return
@@ -191,24 +198,16 @@ def tagall_command(update: Update, context: CallbackContext):
             return
 
         member_ids = _collect_regular_member_ids(chat)
-        if not member_ids:
-            if pm_status_msg:
-                try:
-                    pm_status_msg.delete()
-                except Exception:
-                    pass
-            try:
-                context.bot.send_message(
-                    chat_id=user.id,
-                    text="ℹ️ Chưa có dữ liệu thành viên thường nào trong nhóm (đã loại trừ Quản trị viên và Bot).",
-                )
-            except Exception:
-                pass
-            return
+        chat_title = html.escape(chat.title or "Nhóm chat")
+        msg_link = _build_message_link(chat, reply_to_id)
+        link_line = f'\n🔗 <a href="{msg_link}">Nhấn để mở tin nhắn trong nhóm</a>' if msg_link else ""
 
-        header = f"📢 <b>{html.escape(reason)}</b>"
-        batch_mentions: List[str] = []
+        pm_payload = (
+            f"📢 <b>THÔNG BÁO TỪ NHÓM {chat_title}</b>\n\n"
+            f"💬 {html.escape(reason)}{link_line}"
+        )
 
+        # 1. Ưu tiên gửi trực tiếp vào PM cá nhân của từng thành viên (ẩn hoàn toàn với người khác)
         for uid in member_ids:
             with TAGALL_LOCK:
                 if chat.id not in ACTIVE_TAGALL_CHATS:
@@ -222,99 +221,105 @@ def tagall_command(update: Update, context: CallbackContext):
                     or member.user.is_bot
                 ):
                     continue
-                # Dùng ký tự ẩn \u2060 trong thẻ mention để chỉ người được tag nhận thông báo ping
-                batch_mentions.append(f'<a href="tg://user?id={uid}">\u2060</a>')
             except BadRequest:
                 continue
 
-            if len(batch_mentions) == TAG_BATCH_SIZE:
-                payload = header + "".join(batch_mentions)
+            try:
+                context.bot.send_message(
+                    chat_id=uid,
+                    text=pm_payload,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+                pm_sent_count += 1
+                time.sleep(PM_SEND_DELAY)
+            except RetryAfter as e:
+                time.sleep(float(e.retry_after) + 0.5)
+                try:
+                    context.bot.send_message(
+                        chat_id=uid,
+                        text=pm_payload,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
+                    pm_sent_count += 1
+                except Exception:
+                    ghost_ping_ids.append(uid)
+            except (Unauthorized, BadRequest):
+                # Thành viên chưa từng /start với bot -> đưa vào danh sách Ghost Ping tự xóa sau 2 giây
+                ghost_ping_ids.append(uid)
+            except Exception:
+                ghost_ping_ids.append(uid)
+
+        # 2. Với các thành viên chưa mở PM với bot: gửi Ghost Ping tag ẩn và xóa ngay sau 2 giây
+        if not cancelled and ghost_ping_ids:
+            ghost_mentions = [f'<a href="tg://user?id={uid}">\u2060</a>' for uid in ghost_ping_ids]
+            ghost_header = f"📢 <b>{html.escape(reason)}</b>"
+
+            for i in range(0, len(ghost_mentions), TAG_BATCH_SIZE):
+                with TAGALL_LOCK:
+                    if chat.id not in ACTIVE_TAGALL_CHATS:
+                        cancelled = True
+                        break
+
+                chunk = ghost_mentions[i : i + TAG_BATCH_SIZE]
+                payload = ghost_header + "".join(chunk)
+                target_reply = reply_to_id if i == 0 else None
+
                 try:
                     sent = context.bot.send_message(
                         chat_id=chat.id,
                         text=payload,
                         parse_mode=ParseMode.HTML,
+                        reply_to_message_id=target_reply,
                         disable_web_page_preview=True,
                         skip_cleanup=True,
                     )
                     if sent:
-                        sent_tag_msg_ids.append(sent.message_id)
-                except RetryAfter as e:
-                    time.sleep(float(e.retry_after) + 0.5)
-                    try:
-                        sent = context.bot.send_message(
-                            chat_id=chat.id,
-                            text=payload,
-                            parse_mode=ParseMode.HTML,
-                            disable_web_page_preview=True,
-                            skip_cleanup=True,
-                        )
-                        if sent:
-                            sent_tag_msg_ids.append(sent.message_id)
-                    except Exception:
-                        pass
+                        ghost_msg_ids.append(sent.message_id)
                 except BadRequest:
                     pass
 
-                batch_mentions.clear()
-                time.sleep(TAG_BATCH_DELAY)
-
-        with TAGALL_LOCK:
-            still_active = chat.id in ACTIVE_TAGALL_CHATS
-            if not still_active:
-                cancelled = True
-
-        if still_active and batch_mentions:
-            payload = header + "".join(batch_mentions)
-            try:
-                sent = context.bot.send_message(
-                    chat_id=chat.id,
-                    text=payload,
-                    parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
-                    skip_cleanup=True,
+            if ghost_msg_ids and context.job_queue:
+                context.job_queue.run_once(
+                    _delete_messages_job,
+                    when=GHOST_PING_DELETE_SECONDS,
+                    context={"chat_id": chat.id, "message_ids": ghost_msg_ids},
                 )
-                if sent:
-                    sent_tag_msg_ids.append(sent.message_id)
-            except BadRequest:
-                pass
 
     finally:
         with TAGALL_LOCK:
             ACTIVE_TAGALL_CHATS.discard(chat.id)
 
-    # Xóa tin nhắn thông báo "📢 Đang tag..." trong chat riêng của Admin
     if pm_status_msg:
         try:
             pm_status_msg.delete()
         except Exception:
             pass
 
-    # Gửi thông báo hoàn tất mới vào chat riêng của Admin
     try:
         if cancelled:
             context.bot.send_message(
                 chat_id=user.id,
-                text="🛑 Đã dừng quá trình tag thành viên trong nhóm.",
+                text="🛑 Đã dừng quá trình gửi thông báo gọi thành viên.",
+            )
+        elif pm_sent_count == 0 and not ghost_ping_ids:
+            context.bot.send_message(
+                chat_id=user.id,
+                text="ℹ️ Chưa có dữ liệu thành viên thường nào trong nhóm (đã loại trừ Quản trị viên và Bot).",
             )
         else:
             context.bot.send_message(
                 chat_id=user.id,
-                text="📢 Đã tag tất cả thành viên trong nhóm thành công",
+                text=(
+                    f"📢 <b>Hoàn tất gọi thành viên riêng tư!</b>\n"
+                    f"• Gửi trực tiếp qua PM cá nhân: <b>{pm_sent_count}</b> người\n"
+                    f"• Ghost Ping tự xóa sau 2 giây (chưa mở PM): <b>{len(ghost_ping_ids)}</b> người"
+                ),
+                parse_mode=ParseMode.HTML,
             )
     except Exception:
         pass
-
-    # Lên lịch tự động xóa toàn bộ tin nhắn tag trong nhóm sau 10 phút (600 giây)
-    if sent_tag_msg_ids and context.job_queue:
-        context.job_queue.run_once(
-            _auto_delete_tag_messages,
-            when=AUTO_DELETE_TAG_SECONDS,
-            context={
-                "chat_id": chat.id,
-                "message_ids": sent_tag_msg_ids,
-            },
-        )
 
 
 def cancel_tagall_command(update: Update, context: CallbackContext):
@@ -340,7 +345,7 @@ def cancel_tagall_command(update: Update, context: CallbackContext):
             try:
                 context.bot.send_message(
                     chat_id=user.id,
-                    text="✅ Đã dừng quá trình gắn thẻ toàn bộ thành viên.",
+                    text="✅ Đã dừng quá trình gọi thành viên.",
                 )
             except Exception:
                 pass
@@ -356,8 +361,8 @@ def cancel_tagall_command(update: Update, context: CallbackContext):
 
 __help__ = """
 *Chỉ dành cho Quản trị viên:*
- ❍ /tagall <nội dung>*:* Gắn thẻ toàn bộ thành viên thường trong nhóm (bỏ qua Quản trị viên và Bot). Tiến trình được báo qua tin nhắn riêng của Quản trị viên và tin nhắn tag trong nhóm tự động xóa sau 10 phút.
- ❍ /cancel*:* Dừng quá trình gắn thẻ đang chạy.
+ ❍ /tagall [nội dung]*:* Gửi thông báo riêng tư trực tiếp vào hộp thư cá nhân (PM) của từng thành viên thường (kèm Ghost Ping tự xóa sau 2 giây cho người chưa mở PM), giữ khung chat nhóm sạch hoàn toàn.
+ ❍ /cancel*:* Dừng quá trình gọi thành viên đang chạy.
 """
 
 __mod_name__ = "Tag All"
