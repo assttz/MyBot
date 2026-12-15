@@ -324,8 +324,9 @@ def _detect_platform(url: str) -> str:
 
 
 def _expand_short_url(url: str) -> str:
+    # Bổ sung on.soundcloud.com và spotify.link vào danh sách link rút gọn cần bung redirect
     if not re.search(
-        r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|fb\.watch|redd\.it|instagr\.am|pin\.it|b23\.tv|xhslink\.com|youtu\.be|/share/",
+        r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|on\.soundcloud\.com|spotify\.link|fb\.watch|redd\.it|instagr\.am|pin\.it|b23\.tv|xhslink\.com|youtu\.be|/share/",
         url,
         flags=re.IGNORECASE,
     ):
@@ -460,10 +461,6 @@ def _resolve_tiktok_lovetik_fallback(url: str, platform: str) -> Optional[dict]:
 
 
 def _resolve_instagram_embed_proxy(url: str, proxy_domain: str) -> Optional[dict]:
-    """
-    Trích xuất trực tiếp video/ảnh Instagram qua Embed Proxy (ddinstagram.com / instafix.app)
-    bằng User-Agent của TelegramBot.
-    """
     try:
         parsed = urlparse(url)
         if not parsed.path or parsed.path == "/":
@@ -687,23 +684,76 @@ def _resolve_pinterest_direct(url: str) -> Optional[dict]:
     return None
 
 
+def _resolve_spotify_via_search(bot, url: str) -> Optional[dict]:
+    """
+    Spotify dùng DRM không thể tải trực tiếp file nhạc; bot tự lấy tên bài hát & ca sĩ
+    từ Spotify oEmbed rồi tìm và tải bản audio chất lượng cao qua yt-dlp.
+    """
+    if yt_dlp is None:
+        return None
+    try:
+        resp = _HTTP_SESSION.get(
+            "https://open.spotify.com/oembed",
+            params={"url": url},
+            headers={"User-Agent": _DEFAULT_UA},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return None
+        meta = resp.json()
+        raw_title = (meta.get("title") or "").strip()
+        if not raw_title:
+            return None
+
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "socket_timeout": 15,
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "http_headers": {"User-Agent": _DEFAULT_UA},
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"ytsearch1:{raw_title} audio", download=False)
+            if not info or not info.get("entries"):
+                return None
+            entry = next((e for e in info["entries"] if e), None)
+            if not entry or not entry.get("url"):
+                return None
+
+            author = (entry.get("uploader") or entry.get("channel") or "Spotify").strip()
+            return {
+                "media_type": "audio",
+                "urls": [entry["url"]],
+                "caption": raw_title,
+                "author": author,
+                "title": raw_title[:64],
+                "platform": "Spotify",
+                "force_stream": True,
+            }
+    except Exception as exc:
+        LOGGER.warning(f"[SocialDL] Lỗi trích xuất Spotify qua oEmbed/yt-dlp: {exc}")
+    return None
+
+
 # ==============================================================================
 # TẦNG 2: CÁC NGUỒN ĐA NỀN TẢNG (COBALT / SOCIALAPIS / RAPIDAPI / YT-DLP / APIFY)
 # ==============================================================================
 def _resolve_via_ytdlp(bot, url: str, platform: str) -> Optional[dict]:
-    """Trích xuất trực tiếp link media bằng thư viện yt-dlp (chế độ không ghi file ra ổ cứng)."""
-    if yt_dlp is None:
+    """Trích xuất trực tiếp link media bằng thư viện yt-dlp (tối ưu cho YouTube Shorts & SoundCloud)."""
+    if yt_dlp is None or platform == "Spotify":
         return None
 
-    is_audio_only = platform in ("SoundCloud", "Spotify")
+    is_audio_only = platform == "SoundCloud"
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "socket_timeout": 15,
         "extract_flat": False,
+        "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
         "format": (
-            "bestaudio[ext=m4a]/bestaudio/best"
+            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best"
             if is_audio_only
             else "best[ext=mp4][filesize<48M]/best[ext=mp4][height<=720]/best[height<=720]/best"
         ),
@@ -745,7 +795,6 @@ def _resolve_via_ytdlp(bot, url: str, platform: str) -> Optional[dict]:
 
 
 def _resolve_via_socialapis(bot, url: str, platform: str) -> Optional[dict]:
-    """Phân giải link đa nền tảng qua SocialAPIs (đọc key từ biến môi trường SOCIALAPIS_API_KEY)."""
     if not SOCIALAPIS_API_KEY:
         return None
 
@@ -780,7 +829,6 @@ def _resolve_via_socialapis(bot, url: str, platform: str) -> Optional[dict]:
             title = (data.get("title") or data.get("caption") or data.get("description") or "").strip()
             author = (data.get("author") or data.get("username") or "").strip()
 
-            # Hỗ trợ nhiều định dạng JSON trả về (video_url / url / medias / images)
             medias = data.get("medias") or data.get("links") or []
             if isinstance(medias, list) and medias:
                 if platform in ("SoundCloud", "Spotify"):
@@ -796,6 +844,7 @@ def _resolve_via_socialapis(bot, url: str, platform: str) -> Optional[dict]:
                             "author": author,
                             "title": title or platform,
                             "platform": platform,
+                            "force_stream": True,
                         }
 
                 vids = [m.get("url") for m in medias if isinstance(m, dict) and m.get("type") == "video" and m.get("url")]
@@ -830,6 +879,7 @@ def _resolve_via_socialapis(bot, url: str, platform: str) -> Optional[dict]:
                     "author": author,
                     "title": title or platform,
                     "platform": platform,
+                    "force_stream": True,
                 }
 
             direct_imgs = data.get("images") or data.get("photos")
@@ -915,6 +965,7 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
     payload = {
         "url": url,
         "videoQuality": "720",
+        "audioFormat": "mp3",
         "downloadMode": "audio" if is_audio_only else "auto",
         "filenameStyle": "basic",
     }
@@ -1012,6 +1063,7 @@ def _resolve_via_rapidapi(bot, url: str, platform: str) -> Optional[dict]:
                             "author": author,
                             "title": title or platform,
                             "platform": platform,
+                            "force_stream": True,
                         }
 
                 vids = [m for m in medias if m.get("type") == "video" and m.get("url")]
@@ -1145,7 +1197,6 @@ def _resolve_via_apify(bot, url: str, platform: str) -> Optional[dict]:
 # BỘ ĐIỀU PHỐI PHÂN TẢI THÔNG MINH (CHẠY SONG SONG THEO ĐỢT + XOAY VÒNG)
 # ==============================================================================
 def _race_resolvers(tasks: List[Tuple[str, Callable[[], Optional[dict]]]]) -> Optional[dict]:
-    """Chạy song song một nhóm resolver và trả về ngay kết quả hợp lệ đầu tiên."""
     if not tasks:
         return None
     if len(tasks) == 1:
@@ -1203,6 +1254,10 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
         res = _resolve_pinterest_direct(url)
         if res:
             return res
+    elif platform == "Spotify":
+        res = _resolve_spotify_via_search(bot, url)
+        if res:
+            return res
 
     # TẦNG 2: Xây dựng bể API đa nền tảng (chỉ nạp những nguồn đã có key / thư viện)
     general_pool: List[Tuple[str, Callable[[], Optional[dict]]]] = []
@@ -1212,7 +1267,7 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
         general_pool.append(("SocialAPIs", lambda: _resolve_via_socialapis(bot, url, platform)))
     if RAPIDAPI_KEY:
         general_pool.append(("RapidAPI", lambda: _resolve_via_rapidapi(bot, url, platform)))
-    if yt_dlp is not None:
+    if yt_dlp is not None and platform != "Spotify":
         general_pool.append(("yt-dlp", lambda: _resolve_via_ytdlp(bot, url, platform)))
     if APIFY_API_KEY and platform in ("Instagram", "Facebook", "TikTok", "Threads"):
         general_pool.append(("Apify", lambda: _resolve_via_apify(bot, url, platform)))
@@ -1220,14 +1275,12 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
     if not general_pool:
         return None
 
-    # Xoay vòng vị trí ưu tiên để chia đều tải giữa các API
     with _ROTATE_LOCK:
         start_idx = _GENERAL_POOL_IDX % len(general_pool)
         _GENERAL_POOL_IDX += 1
 
     rotated_pool = general_pool[start_idx:] + general_pool[:start_idx]
 
-    # Chạy song song từng đợt 2 API để tối ưu tốc độ mà vẫn tiết kiệm quota & RAM
     for i in range(0, len(rotated_pool), 2):
         wave = rotated_pool[i : i + 2]
         res = _race_resolvers(wave)
@@ -1290,7 +1343,8 @@ def _build_post_caption(
     source_url: str,
     extra_user_note: str = "",
 ) -> str:
-    header = f"🎬 <b>{html.escape(platform)}</b> • Chia sẻ bởi {sender_mention}"
+    icon = "🎵" if platform in ("Spotify", "SoundCloud") else "🎬"
+    header = f"{icon} <b>{html.escape(platform)}</b> • Chia sẻ bởi {sender_mention}"
     if author:
         header += f"\n👤 <b>Tác giả:</b> {html.escape(author)}"
 
@@ -1320,7 +1374,13 @@ def _send_resolved_media(
     urls: List[str] = media_info["urls"]
     force_stream = bool(media_info.get("force_stream", False))
     platform = media_info.get("platform", "")
-    referer = "https://www.douyin.com/" if platform == "Douyin" else "https://www.tiktok.com/"
+
+    if platform == "Douyin":
+        referer = "https://www.douyin.com/"
+    elif platform == "TikTok":
+        referer = "https://www.tiktok.com/"
+    else:
+        referer = ""
 
     if not urls:
         return False
@@ -1461,6 +1521,8 @@ def _send_resolved_media(
         aud_url = urls[0]
         title = media_info.get("title") or "Audio"
         performer = media_info.get("author") or media_info.get("platform")
+        ext = "m4a" if "m4a" in aud_url.lower() else "mp3"
+
         if not force_stream:
             try:
                 bot.send_audio(
@@ -1477,7 +1539,7 @@ def _send_resolved_media(
             except Exception:
                 pass
 
-        bio = _download_stream_to_bytesio(aud_url, "audio.mp3", referer=referer)
+        bio = _download_stream_to_bytesio(aud_url, f"audio.{ext}", referer=referer)
         if bio:
             try:
                 bot.send_audio(
@@ -1491,8 +1553,8 @@ def _send_resolved_media(
                     skip_cleanup=True,
                 )
                 return True
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.warning(f"[SocialDL] Upload stream audio thất bại: {exc}")
             finally:
                 bio.close()
         return False
@@ -1546,7 +1608,8 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
     try:
         LOGGER.info(f"[SocialDL_DEBUG] Bắt đầu tải ({platform}) tại {chat.id}: {target_url}")
         try:
-            context.bot.send_chat_action(chat.id, action="upload_video")
+            action = "upload_audio" if platform in ("Spotify", "SoundCloud") else "upload_video"
+            context.bot.send_chat_action(chat.id, action=action)
         except Exception:
             pass
 
@@ -1572,30 +1635,18 @@ def auto_social_download_handler(update: Update, context: CallbackContext):
             extra_user_note=extra_note,
         )
 
-        deleted_original = False
-        try:
-            message.delete()
-            deleted_original = True
-        except Exception:
-            deleted_original = False
-
-        reply_id = None if deleted_original else message.message_id
+        # Chỉ xóa tin nhắn gốc SAU KHI gửi media thành công để không làm mất link của người dùng
         sent_ok = _send_resolved_media(
             bot=context.bot,
             chat_id=chat.id,
             media_info=resolved,
             caption_html=caption_html,
-            reply_to_id=reply_id,
+            reply_to_id=None,
         )
 
-        if not sent_ok and deleted_original:
+        if sent_ok:
             try:
-                context.bot.send_message(
-                    chat_id=chat.id,
-                    text=f"🔗 {sender_mention}: {html.escape(target_url)}",
-                    parse_mode=ParseMode.HTML,
-                    skip_cleanup=True,
-                )
+                message.delete()
             except Exception:
                 pass
     finally:
@@ -1650,7 +1701,7 @@ __help__ = """
 *Tự động tải video, album ảnh và nhạc kèm caption khi gửi link vào nhóm (mặc định bật, không cần dùng lệnh):*
 
  ❍ *Nền tảng hỗ trợ:* TikTok, Douyin, X (Twitter), Instagram, Facebook, Reddit, Threads, Pinterest, YouTube Shorts, Bilibili, Xiaohongshu, CapCut, SoundCloud, Spotify.
- ❍ Khi thành viên hoặc quản trị viên gửi link vào nhóm, bot tự động nhận diện, xóa tin nhắn link gốc và gửi trực tiếp video/ảnh/nhạc kèm caption gốc.
+ ❍ Khi thành viên hoặc quản trị viên gửi link vào nhóm, bot tự động nhận diện, tải trực tiếp video/ảnh/nhạc kèm caption gốc và dọn gọn tin nhắn link cũ.
 
 *Chỉ dành cho Quản trị viên:*
  ❍ /autodl <on/off>*:* Bật hoặc tắt tính năng tự động tải link trong nhóm.
