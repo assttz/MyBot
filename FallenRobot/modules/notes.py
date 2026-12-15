@@ -1,8 +1,10 @@
 import datetime
 import html
 import os
+import re
 import threading
 import time
+import unicodedata
 import urllib.parse
 from io import BytesIO
 from typing import Dict, List, Optional, Tuple
@@ -27,9 +29,8 @@ from FallenRobot.modules.ranking import (
 )
 
 # ==============================================================================
-# CẤU HÌNH RENDER STICKER /qnote (CHUẨN BONG BÓNG TIN NHẮN TELEGRAM DARK MODE)
+# CẤU HÌNH RENDER STICKER /qnote (CHUẨN TELEGRAM STICKER 512PX + SUPERSAMPLING 2X)
 # ==============================================================================
-# Đặt True nếu muốn dùng AI tạo vân nền nhẹ; False để dùng màu bong bóng Telegram Dark thuần chuẩn 100%
 USE_AI_BUBBLE_TEXTURE = False
 
 _QNOTE_API_LOCK = threading.Lock()
@@ -39,7 +40,7 @@ _QNOTE_ERR_COOLDOWN = 900.0
 
 _QNOTE_CD_LOCK = threading.Lock()
 _QNOTE_USER_COOLDOWN: Dict[Tuple[int, int], float] = {}
-QNOTE_COOLDOWN_SECONDS = 6.0
+QNOTE_COOLDOWN_SECONDS = 5.0
 _QNOTE_SEMAPHORE = threading.Semaphore(2)
 
 _HTTP_SESSION = requests.Session()
@@ -48,7 +49,7 @@ _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 
 # Bảng màu tên người gửi đặc trưng của Telegram Dark Mode
 TELEGRAM_NAME_COLORS = [
-    (167, 139, 250, 255),  # Tím pastel (giống ảnh mẫu)
+    (167, 139, 250, 255),  # Tím pastel
     (96, 165, 250, 255),   # Xanh dương sáng
     (52, 211, 153, 255),   # Xanh ngọc
     (251, 146, 60, 255),   # Cam dịu
@@ -59,7 +60,6 @@ TELEGRAM_NAME_COLORS = [
 
 
 def _report_qnote_api_error_to_owner(bot, provider_name: str, detail: str):
-    """Gửi thông báo lỗi API key tạo ảnh về chat riêng với Owner."""
     if not OWNER_ID or not bot:
         return
 
@@ -109,12 +109,7 @@ def _check_qnote_cooldown(chat_id: int, user_id: int) -> float:
 
 
 def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
-    """
-    Xoay vòng 3 API tạo ảnh đã cập nhật model mới nhất (Pollinations, Cloudflare Flux-1-Schnell,
-    HuggingFace FLUX.1-schnell) nếu bật USE_AI_BUBBLE_TEXTURE.
-    """
     global _QNOTE_API_INDEX
-
     prompt_desc = (
         "Subtle dark slate navy chat bubble texture, smooth matte dark blue-gray #212936, "
         "minimalist, no text, no watermark, 512x512"
@@ -145,7 +140,6 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
     def _call_cloudflare_img() -> Tuple[Optional[bytes], Optional[str]]:
         if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
             return None, "Thiếu CLOUDFLARE_API_KEY hoặc CLOUDFLARE_ACCOUNT_ID"
-        # Cập nhật sang model mới của Cloudflare (thay thế sdxl-base-1.0 đã ngừng hỗ trợ)
         cf_models = [
             "@cf/black-forest-labs/flux-1-schnell",
             "@cf/bytedance/stable-diffusion-xl-lightning",
@@ -170,7 +164,6 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
                     last_err = f"{model_id} -> HTTP {resp.status_code}: {resp.text[:140]}"
                     continue
                 if "image" not in resp.headers.get("Content-Type", ""):
-                    # Cloudflare Flux trả JSON chứa base64 {"result": {"image": "..."}}
                     try:
                         import base64
 
@@ -243,17 +236,13 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
 
 
 def _sanitize_display_name(raw_name: str) -> str:
-    """Làm sạch tên hiển thị, loại bỏ ký tự Unicode toán học dễ gây lỗi ô vuông font."""
+    """Làm sạch tên hiển thị, chuyển ký tự Unicode toán học về chữ chuẩn để tránh ô vuông."""
     normalized = _normalize_vn_text(raw_name)
-    # Chuyển đổi các ký tự chữ cái toán học (Mathematical Alphanumeric Symbols) về ASCII thường
     cleaned_chars = []
     for ch in normalized:
         code = ord(ch)
         if 0x1D400 <= code <= 0x1D7FF:
-            import unicodedata
-
-            decomposed = unicodedata.normalize("NFKC", ch)
-            cleaned_chars.append(decomposed)
+            cleaned_chars.append(unicodedata.normalize("NFKC", ch))
         else:
             cleaned_chars.append(ch)
     res = "".join(cleaned_chars).strip()
@@ -319,13 +308,16 @@ def render_quote_sticker_webp(
     avatar_bytes: Optional[bytes] = None,
 ) -> BytesIO:
     """
-    Render tin nhắn được reply thành Sticker chuẩn Telegram Dark Mode (.webp):
-    - Nền trong suốt ngoài bong bóng.
-    - Avatar tròn đặt ở góc dưới bên trái ngang đáy bong bóng.
-    - Bong bóng bo góc mềm (#212936), đuôi bong bóng ở góc dưới trái.
-    - Tên người gửi màu tím/xanh đặc trưng Telegram, nội dung trắng sắc nét, giờ góc dưới phải.
+    Render Sticker Telegram đạt chuẩn kỹ thuật chính thức:
+    - Chiều rộng canvas luôn là 512px, chiều cao <= 512px (Telegram nhận diện 100% là Static Sticker,
+      không phóng to gây vỡ nét, cho phép lưu vào mục Yêu thích / gói sticker).
+    - Vẽ ở độ phân giải 2x (1024px) rồi thu nhỏ bằng LANCZOS để khử răng cưa bo góc và chữ.
+    - Nền ngoài trong suốt hoàn toàn, dung lượng tối ưu < 512KB.
     """
-    MAX_W = 512
+    TARGET_W = 512
+    SCALE = 2  # Vẽ 1024px rồi hạ xuống 512px để nét siêu mịn
+    W = TARGET_W * SCALE
+
     clean_name = _sanitize_display_name(sender_name)
     if len(clean_name) > 26:
         clean_name = clean_name[:25] + "…"
@@ -334,63 +326,65 @@ def render_quote_sticker_webp(
     if len(clean_quote) > 300:
         clean_quote = clean_quote[:297].rstrip() + "…"
 
-    font_name = _load_font(22, bold=True)
-    font_text = _load_font(22, bold=False)
-    font_time = _load_font(15, bold=False)
+    font_name = _load_font(22 * SCALE, bold=True)
+    font_text = _load_font(22 * SCALE, bold=False)
+    font_time = _load_font(15 * SCALE, bold=False)
 
-    dummy_img = Image.new("RGBA", (MAX_W, 512), (0, 0, 0, 0))
+    dummy_img = Image.new("RGBA", (W, 512 * SCALE), (0, 0, 0, 0))
     dummy_draw = ImageDraw.Draw(dummy_img)
 
-    # Kích thước và khoảng cách chuẩn Telegram Mobile
-    av_size = 56
-    av_x = 8
-    gap_av_bubble = 10
+    # Kích thước và khoảng cách chuẩn Telegram Mobile (nhân SCALE 2x)
+    av_size = 56 * SCALE
+    av_x = 6 * SCALE
+    gap_av_bubble = 10 * SCALE
     bubble_x1 = av_x + av_size + gap_av_bubble
-    max_bubble_x2 = MAX_W - 8
-    pad_left = 18
-    pad_right = 18
-    pad_top = 12
-    pad_bottom = 13
+    max_bubble_x2 = W - (6 * SCALE)
+    pad_left = 18 * SCALE
+    pad_right = 18 * SCALE
+    pad_top = 12 * SCALE
+    pad_bottom = 13 * SCALE
     max_inner_w = (max_bubble_x2 - bubble_x1) - (pad_left + pad_right)
 
     wrapped_lines = _wrap_text_lines(dummy_draw, clean_quote, font_text, max_inner_w, max_lines=9)
     if not wrapped_lines:
         wrapped_lines = [clean_quote]
 
-    # Tính chiều rộng thực tế của bong bóng để ôm gọn nội dung (không bị bè thừa nếu tin ngắn)
     name_w = _measure_text_width(dummy_draw, clean_name, font_name)
     time_w = _measure_text_width(dummy_draw, msg_time_str, font_time)
     line_widths = [_measure_text_width(dummy_draw, ln, font_text) for ln in wrapped_lines]
     max_line_w = max(line_widths) if line_widths else 0.0
     last_line_w = line_widths[-1] if line_widths else 0.0
 
-    # Nếu dòng cuối cùng còn đủ chỗ đặt timestamp cùng hàng thì đặt cùng hàng; ngược lại xuống dòng
-    same_line_time_gap = 14
+    same_line_time_gap = 14 * SCALE
     can_fit_time_same_line = (last_line_w + same_line_time_gap + time_w) <= max_inner_w
 
     needed_inner_w = max(
-        name_w + 8,
+        name_w + (8 * SCALE),
         max_line_w,
-        (last_line_w + same_line_time_gap + time_w) if can_fit_time_same_line else (time_w + 10),
+        (last_line_w + same_line_time_gap + time_w) if can_fit_time_same_line else (time_w + 10 * SCALE),
     )
-    bubble_w = int(min(max_bubble_x2 - bubble_x1, max(165, needed_inner_w + pad_left + pad_right)))
+    bubble_w = int(
+        min(max_bubble_x2 - bubble_x1, max(165 * SCALE, needed_inner_w + pad_left + pad_right))
+    )
     bubble_x2 = bubble_x1 + bubble_w
 
-    line_height = 28
-    name_block_h = 28
-    extra_time_h = 0 if can_fit_time_same_line else 18
-    bubble_h = max(72, pad_top + name_block_h + len(wrapped_lines) * line_height + extra_time_h + pad_bottom)
-    H = min(512, bubble_h + 16)
+    line_height = 28 * SCALE
+    name_block_h = 28 * SCALE
+    extra_time_h = 0 if can_fit_time_same_line else (18 * SCALE)
+    bubble_h = max(
+        72 * SCALE,
+        pad_top + name_block_h + len(wrapped_lines) * line_height + extra_time_h + pad_bottom,
+    )
+    H = min(512 * SCALE, bubble_h + (12 * SCALE))
 
-    W = bubble_x2 + 8
+    # Canvas luôn giữ chiều rộng cố định 1024px (sau khi resize = đúng 512px) với nền trong suốt
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
     bubble_y1 = (H - bubble_h) // 2
     bubble_y2 = bubble_y1 + bubble_h
-    # Avatar đặt ngang hàng với đáy bong bóng giống Telegram thật
     av_y = bubble_y2 - av_size
 
-    # 1. Vẽ Avatar tròn
+    # 1. Vẽ Avatar tròn độ phân giải cao
     avatar_img = None
     if avatar_bytes:
         try:
@@ -401,14 +395,14 @@ def render_quote_sticker_webp(
 
     if not avatar_img:
         bg_col = TELEGRAM_NAME_COLORS[abs(sender_id) % len(TELEGRAM_NAME_COLORS)]
-        avatar_img = Image.new("RGBA", (av_size, av_size), (bg_col[0], bg_col[1], bg_col[2], 230))
+        avatar_img = Image.new("RGBA", (av_size, av_size), (bg_col[0], bg_col[1], bg_col[2], 235))
         av_draw = ImageDraw.Draw(avatar_img)
         initial = clean_name[0].upper()
-        f_init = _load_font(26, bold=True)
+        f_init = _load_font(26 * SCALE, bold=True)
         bbox = av_draw.textbbox((0, 0), initial, font=f_init)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         av_draw.text(
-            ((av_size - tw) // 2, (av_size - th) // 2 - 3),
+            ((av_size - tw) // 2, (av_size - th) // 2 - (3 * SCALE)),
             initial,
             fill=(255, 255, 255, 255),
             font=f_init,
@@ -432,19 +426,18 @@ def render_quote_sticker_webp(
         bubble_fill = Image.new("RGBA", (bw, bh), bubble_color)
 
     bubble_mask = Image.new("L", (bw, bh), 0)
-    ImageDraw.Draw(bubble_mask).rounded_rectangle([0, 0, bw, bh], radius=22, fill=255)
+    ImageDraw.Draw(bubble_mask).rounded_rectangle([0, 0, bw, bh], radius=22 * SCALE, fill=255)
     canvas.paste(bubble_fill, (bubble_x1, bubble_y1), bubble_mask)
 
     draw = ImageDraw.Draw(canvas)
-    # Đuôi bong bóng nhỏ hướng về phía Avatar ở góc dưới trái
     tail_pts = [
-        (bubble_x1 + 2, bubble_y2 - 16),
-        (bubble_x1 - 6, bubble_y2 - 2),
-        (bubble_x1 + 14, bubble_y2),
+        (bubble_x1 + (2 * SCALE), bubble_y2 - (16 * SCALE)),
+        (bubble_x1 - (6 * SCALE), bubble_y2 - (2 * SCALE)),
+        (bubble_x1 + (14 * SCALE), bubble_y2),
     ]
     draw.polygon(tail_pts, fill=bubble_color)
 
-    # 3. Vẽ Tên người gửi (màu tím/xanh Telegram) + Nội dung trắng + Thời gian (HH:MM)
+    # 3. Vẽ Tên người gửi + Nội dung trắng + Thời gian (HH:MM)
     name_color = TELEGRAM_NAME_COLORS[abs(sender_id) % len(TELEGRAM_NAME_COLORS)]
     text_x = bubble_x1 + pad_left
     cur_y = bubble_y1 + pad_top
@@ -453,19 +446,22 @@ def render_quote_sticker_webp(
     cur_y += name_block_h
 
     for line in wrapped_lines:
-        if cur_y + line_height > bubble_y2 - 6:
+        if cur_y + line_height > bubble_y2 - (6 * SCALE):
             break
         draw.text((text_x, cur_y), line, font=font_text, fill=(248, 250, 252, 255))
         cur_y += line_height
 
-    # Vẽ giờ tin nhắn góc dưới bên phải bong bóng
     time_x = bubble_x2 - pad_right - time_w
-    time_y = bubble_y2 - pad_bottom - 14
-    draw.text((time_x, time_y), msg_time_str, font=font_time, fill=(148, 163, 184, 230))
+    time_y = bubble_y2 - pad_bottom - (14 * SCALE)
+    draw.text((time_x, time_y), msg_time_str, font=font_time, fill=(148, 163, 184, 235))
+
+    # Hạ độ phân giải từ 1024px xuống đúng 512px (chuẩn Telegram Sticker)
+    target_h = max(1, min(512, round(H / SCALE)))
+    final_sticker = canvas.resize((TARGET_W, target_h), Image.LANCZOS)
 
     out_bio = BytesIO()
     out_bio.name = "qnote.webp"
-    canvas.save(out_bio, format="WEBP", quality=94, method=6)
+    final_sticker.save(out_bio, format="WEBP", quality=95, method=6)
     out_bio.seek(0)
     return out_bio
 
@@ -512,7 +508,6 @@ def qnote_command(update: Update, context: CallbackContext):
         sender_name = "Thành viên"
         target_uid = 0
 
-    # Lấy giờ gửi tin nhắn gốc theo múi giờ Việt Nam (UTC+7)
     vn_tz = datetime.timezone(datetime.timedelta(hours=7))
     if reply_msg.date:
         msg_dt = reply_msg.date.astimezone(vn_tz)
@@ -556,7 +551,6 @@ def qnote_command(update: Update, context: CallbackContext):
             avatar_bytes=avatar_bytes,
         )
 
-        # Xóa tin nhắn lệnh /qnote để khung chat gọn gàng
         try:
             message.delete()
         except Exception:
@@ -584,7 +578,7 @@ def qnote_command(update: Update, context: CallbackContext):
 
 
 def __stats__():
-    return "• Tính năng tạo Sticker Quote (/qnote) đang hoạt động."
+    return "• Tính năng tạo Sticker Quote (/qnote) chuẩn 512px đang hoạt động."
 
 
 def __migrate__(old_chat_id, new_chat_id):
@@ -596,9 +590,9 @@ def __chat_settings__(chat_id, user_id):
 
 
 __help__ = """
-*Biến tin nhắn trong nhóm thành Sticker trích dẫn (Quote Sticker chuẩn Telegram):*
+*Biến tin nhắn trong nhóm thành Sticker trích dẫn (Quote Sticker chuẩn Telegram 512px):*
 
- ❍ /qnote*:* Reply trực tiếp một tin nhắn bất kỳ trong nhóm để bot render lại thành sticker bong bóng chat Telegram kèm tên, giờ gửi và ảnh đại diện.
+ ❍ /qnote*:* Reply trực tiếp một tin nhắn bất kỳ trong nhóm để bot render lại thành sticker bong bóng chat Telegram sắc nét kèm tên, giờ gửi và ảnh đại diện.
 """
 
 __mod_name__ = "Ghi Chú"
