@@ -201,7 +201,7 @@ SUPPORTED_URL_REGEX = re.compile(
     r"facebook\.com|fb\.watch|fb\.com|"
     r"reddit\.com|redd\.it|"
     r"threads\.net|threads\.com|"
-    r"capcut\.com|soundcloud\.com|spotify\.com|"
+    r"capcut\.com|soundcloud\.com|spotify\.com|spotify\.link|"
     r"youtube\.com/shorts|youtu\.be|"
     r"pinterest\.com|pin\.it|"
     r"bilibili\.com|b23\.tv|"
@@ -310,7 +310,7 @@ def _detect_platform(url: str) -> str:
         return "CapCut"
     if "soundcloud.com" in u:
         return "SoundCloud"
-    if "spotify.com" in u:
+    if "spotify.com" in u or "spotify.link" in u:
         return "Spotify"
     if "youtube.com" in u or "youtu.be" in u:
         return "YouTube"
@@ -324,7 +324,6 @@ def _detect_platform(url: str) -> str:
 
 
 def _expand_short_url(url: str) -> str:
-    # Bổ sung on.soundcloud.com và spotify.link vào danh sách link rút gọn cần bung redirect
     if not re.search(
         r"(?:vt\.|vm\.|v\.|t\.)(?:tiktok|douyin)\.com|on\.soundcloud\.com|spotify\.link|fb\.watch|redd\.it|instagr\.am|pin\.it|b23\.tv|xhslink\.com|youtu\.be|/share/",
         url,
@@ -710,6 +709,12 @@ def _resolve_spotify_via_search(bot, url: str) -> Optional[dict]:
             "no_warnings": True,
             "noplaylist": True,
             "socket_timeout": 15,
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["tv_embedded", "ios", "android"],
+                    "player_skip": ["webpage", "configs"],
+                }
+            },
             "format": "bestaudio[ext=m4a]/bestaudio/best",
             "http_headers": {"User-Agent": _DEFAULT_UA},
         }
@@ -740,7 +745,7 @@ def _resolve_spotify_via_search(bot, url: str) -> Optional[dict]:
 # TẦNG 2: CÁC NGUỒN ĐA NỀN TẢNG (COBALT / SOCIALAPIS / RAPIDAPI / YT-DLP / APIFY)
 # ==============================================================================
 def _resolve_via_ytdlp(bot, url: str, platform: str) -> Optional[dict]:
-    """Trích xuất trực tiếp link media bằng thư viện yt-dlp (tối ưu cho YouTube Shorts & SoundCloud)."""
+    """Trích xuất trực tiếp link media bằng thư viện yt-dlp (tối ưu client vượt chặn IP server)."""
     if yt_dlp is None or platform == "Spotify":
         return None
 
@@ -751,7 +756,12 @@ def _resolve_via_ytdlp(bot, url: str, platform: str) -> Optional[dict]:
         "noplaylist": True,
         "socket_timeout": 15,
         "extract_flat": False,
-        "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["tv_embedded", "ios", "android"],
+                "player_skip": ["webpage", "configs"],
+            }
+        },
         "format": (
             "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best"
             if is_audio_only
@@ -953,7 +963,8 @@ def _parse_cobalt_response(data: dict, base_url: str, platform: str, is_audio_on
 
 def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
     global _COBALT_IDX
-    if not COBALT_API_URLS:
+    # Bỏ qua Cobalt với YouTube do IP datacenter Render bị YouTube chặn xác minh chống bot
+    if not COBALT_API_URLS or platform == "YouTube":
         return None
 
     with _ROTATE_LOCK:
@@ -1223,7 +1234,7 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
     url = _expand_short_url(url)
     platform = _detect_platform(url)
 
-    # TẦNG 1: Đua song song các nguồn chuyên biệt miễn phí tốc độ cao theo nền tảng
+    # TẦNG 1: Đua song song các nguồn chuyên biệt tốc độ cao theo nền tảng
     if platform in ("TikTok", "Douyin"):
         res = _race_resolvers(
             [
@@ -1258,16 +1269,25 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
         res = _resolve_spotify_via_search(bot, url)
         if res:
             return res
+    elif platform == "YouTube":
+        yt_tasks: List[Tuple[str, Callable[[], Optional[dict]]]] = []
+        if yt_dlp is not None:
+            yt_tasks.append(("yt-dlp", lambda: _resolve_via_ytdlp(bot, url, platform)))
+        if SOCIALAPIS_API_KEY:
+            yt_tasks.append(("SocialAPIs", lambda: _resolve_via_socialapis(bot, url, platform)))
+        res = _race_resolvers(yt_tasks)
+        if res:
+            return res
 
     # TẦNG 2: Xây dựng bể API đa nền tảng (chỉ nạp những nguồn đã có key / thư viện)
     general_pool: List[Tuple[str, Callable[[], Optional[dict]]]] = []
-    if COBALT_API_URLS:
+    if COBALT_API_URLS and platform != "YouTube":
         general_pool.append(("Cobalt", lambda: _resolve_via_cobalt(bot, url, platform)))
     if SOCIALAPIS_API_KEY:
         general_pool.append(("SocialAPIs", lambda: _resolve_via_socialapis(bot, url, platform)))
     if RAPIDAPI_KEY:
         general_pool.append(("RapidAPI", lambda: _resolve_via_rapidapi(bot, url, platform)))
-    if yt_dlp is not None and platform != "Spotify":
+    if yt_dlp is not None and platform not in ("Spotify", "YouTube"):
         general_pool.append(("yt-dlp", lambda: _resolve_via_ytdlp(bot, url, platform)))
     if APIFY_API_KEY and platform in ("Instagram", "Facebook", "TikTok", "Threads"):
         general_pool.append(("Apify", lambda: _resolve_via_apify(bot, url, platform)))
