@@ -1746,6 +1746,9 @@ def chatbot(update: Update, context: CallbackContext):
     if not message or not chat or not user or user.is_bot:
         return
 
+    if message.edit_date:
+        return
+
     raw_text = (message.text or message.caption or "").strip()
     if not raw_text or raw_text.startswith(("/", "!", "#")):
         return
@@ -1753,14 +1756,21 @@ def chatbot(update: Update, context: CallbackContext):
     if not _should_trigger_chatbot(context, message):
         return
 
-    # Chỉ hoạt động khi Chatbot đang bật trong nhóm
     if sql.is_fallen(chat.id):
+        LOGGER.info(f"[CHATBOT_DEBUG] Bỏ qua chat {chat.id}: trạng thái is_fallen=True (đang tắt).")
         return
 
     if not _check_ai_rate_limit(chat.id, user.id):
+        LOGGER.info(f"[CHATBOT_DEBUG] Bỏ qua user {user.id}: chạm giới hạn 5 giây/lần.")
         return
 
-    context.bot.send_chat_action(chat.id, action="typing")
+    LOGGER.info(f"[CHATBOT_DEBUG] Nhận tin gọi Thư từ {user.id} tại {chat.id}: {raw_text[:50]}")
+
+    try:
+        context.bot.send_chat_action(chat.id, action="typing")
+    except Exception:
+        pass
+
     sender_name = _get_clean_telegram_name(user)
     sender_username = getattr(user, "username", None)
 
@@ -1773,7 +1783,6 @@ def chatbot(update: Update, context: CallbackContext):
             if replied_text.startswith(BOT_REPLY_PREFIX):
                 replied_thu_msg = replied_text
 
-    # Đọc ảnh (nén tự động nếu nặng -> OCR/Vision sang Markdown) khi có ảnh đi kèm hoặc reply ảnh
     image_ocr_text = _read_image_to_markdown_rotated(context.bot, message)
 
     reply = _generate_ai_reply(
@@ -1800,6 +1809,24 @@ def chatbot(update: Update, context: CallbackContext):
                 text=reply,
                 skip_cleanup=True,
             )
+    else:
+        loaded_keys = [
+            name
+            for name, val in (
+                ("GEMINI", GEMINI_API_KEY),
+                ("GROQ", GROQ_API_KEY),
+                ("OPENROUTER", OPENROUTER_API_KEY),
+                ("GITHUB", GITHUB_MODELS_KEY),
+                ("CLOUDFLARE", CLOUDFLARE_API_KEY),
+                ("ZAI", ZAI_API_KEY),
+                ("KILO", KILO_API_KEY),
+                ("CODEX_TANH", CODEX_FOSTA_TANH_KEY),
+            )
+            if val
+        ]
+        LOGGER.warning(
+            f"[CHATBOT_DEBUG] Toàn bộ API AI đều thất bại hoặc chưa nhận key! Keys đang nạp: {loaded_keys}"
+        )
 
 
 __help__ = f"""
@@ -1820,7 +1847,7 @@ CHATBOTK_HANDLER = CommandHandler("chatbot", fallen, run_async=True)
 ADD_CHAT_HANDLER = CallbackQueryHandler(fallenadd, pattern=r"add_chat", run_async=True)
 RM_CHAT_HANDLER = CallbackQueryHandler(fallenrm, pattern=r"rm_chat", run_async=True)
 CHATBOT_HANDLER = MessageHandler(
-    (Filters.text | Filters.caption) & ~Filters.command & ~Filters.update.edited_message,
+    Filters.all & ~Filters.status_update,
     chatbot,
     run_async=True,
 )
