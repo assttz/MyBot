@@ -1,5 +1,6 @@
 import base64
 import datetime
+import hashlib
 import html
 import os
 import re
@@ -35,6 +36,31 @@ import FallenRobot.modules.sql.chatbot_sql as sql
 from FallenRobot import BOT_ID, BOT_NAME, BOT_USERNAME, LOGGER, OWNER_ID, dispatcher
 from FallenRobot.modules.helper_funcs.chat_status import user_admin, user_admin_no_reply
 from FallenRobot.modules.log_channel import gloggable
+
+# ==============================================================================
+# MÚI GIỜ VIỆT NAM (UTC+7)
+# ==============================================================================
+VN_TZ = datetime.timezone(datetime.timedelta(hours=7))
+_VN_WEEKDAYS = {
+    0: "Thứ Hai",
+    1: "Thứ Ba",
+    2: "Thứ Tư",
+    3: "Thứ Năm",
+    4: "Thứ Sáu",
+    5: "Thứ Bảy",
+    6: "Chủ Nhật",
+}
+
+
+def _get_vn_datetime_now() -> datetime.datetime:
+    return datetime.datetime.now(VN_TZ)
+
+
+def _format_vn_datetime_str() -> str:
+    now = _get_vn_datetime_now()
+    weekday = _VN_WEEKDAYS.get(now.weekday(), "")
+    return f"{now.strftime('%H:%M')}, {weekday}, ngày {now.strftime('%d/%m/%Y')} (giờ Việt Nam, UTC+7)"
+
 
 # ==============================================================================
 # CẤU HÌNH API KEYS TỪ BIẾN MÔI TRƯỜNG RENDER (ENVIRONMENT VARIABLES)
@@ -85,18 +111,18 @@ EXA_API_KEY = os.environ.get("EXA_API_KEY", "").strip()
 SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY", "").strip()
 LANGSEARCH_API_KEY = os.environ.get("LANGSEARCH_API_KEY", "").strip()
 
-IMAGE_HEAVY_THRESHOLD_BYTES = 950 * 1024  # Ngưỡng ảnh nặng 950KB cần nén trước khi OCR
+IMAGE_HEAVY_THRESHOLD_BYTES = 950 * 1024
 
 # ==============================================================================
-# CẤU HÌNH XOAY VÒNG MODEL THEO TẦNG & NHÀ CUNG CẤP
+# CẤU HÌNH XOAY VÒNG MODEL ĐÃ LÀM SẠCH (BỎ CÁC MODEL LỖI 400/404)
 # ==============================================================================
 GEMINI_FAST_PRIMARY = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite-preview",
 ]
 GEMINI_FAST_FALLBACK = [
-    "gemma-4-31b-it",
     "gemini-2.5-flash-lite",
+    "gemma-4-31b-it",
 ]
 GEMINI_HEAVY_MODELS = [
     "gemini-4-hydrogen",
@@ -105,25 +131,23 @@ GEMINI_HEAVY_MODELS = [
 ]
 
 GROQ_MEDIUM_MODELS = [
-    "openai/gpt-oss-20b",
     "llama-3.1-8b-instant",
+    "openai/gpt-oss-20b",
     "llama-3.3-70b-versatile",
 ]
 GROQ_HEAVY_MODELS = [
-    "openai/gpt-oss-120b",
     "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
 ]
 
 OPENROUTER_MEDIUM_MODELS = [
     "openrouter/free",
-    "google/gemma-4-26b-a4b-it:free",
     "meta/muse-ember-1.1:free",
 ]
 OPENROUTER_HEAVY_MODELS = [
     "openrouter/free",
     "google/gemma-4-31b-it:free",
-    "google/gemma-4-26b-a4b-it:free",
 ]
 
 GITHUB_MEDIUM_MODELS = [
@@ -132,23 +156,21 @@ GITHUB_MEDIUM_MODELS = [
 ]
 GITHUB_HEAVY_MODELS = [
     "openai/gpt-4.1",
-    "openai/gpt-4o",
+    "openai/gpt-4.1-mini",
 ]
 
 CLOUDFLARE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 ZAI_MODELS = [
-    "glm-4.7-flash",
-    "glm-4.7",
-    "glm-4.6",
-    "glm-4-air",
+    "glm-4.5-flash",
+    "glm-4.5",
+    "glm-4-flash",
 ]
 
 KILO_MODELS = [
     "stepfun/step-3.5-flash:free",
     "arcee-ai/trinity-large-preview:free",
     "minimax/minimax-m2.5:free",
-    "z-ai/glm-4.5-air:free",
 ]
 
 CODEX_FOSTA_MODELS = [
@@ -163,23 +185,23 @@ SYSTEM_PROMPT = (
     "Quy tắc cốt lõi:\n"
     "1. Xưng hô & Tên gọi tự nhiên:\n"
     "   - Bắt nhịp cách xưng hô theo người nhắn (họ xưng 'm/t' thì dùng 't - m', gần gũi thì 'mình - cậu/bạn' hoặc 'Thư - bạn').\n"
-    "   - KHÔNG ép buộc phải gọi tên người nhắn trong mỗi câu trả lời — nhắn tin bình thường với nhau thì cứ vào thẳng câu chuyện; chỉ nhắc tên hiển thị của họ khi thật sự tự nhiên. Nếu có nhắc tên thì chỉ dùng TÊN HIỂN THỊ Telegram, tuyệt đối không gọi @username.\n"
-    "2. Giọng văn đời thường, mượt và có chiều sâu:\n"
+    "   - KHÔNG ép buộc phải gọi tên người nhắn trong mỗi câu trả lời; nếu có nhắc tên thì chỉ dùng TÊN HIỂN THỊ Telegram, tuyệt đối không gọi @username.\n"
+    "2. Thời gian & Thông tin mới nhất (BẮT BUỘC):\n"
+    "   - Luôn lấy thời gian hiện tại theo mốc GIỜ VIỆT NAM (UTC+7) được cung cấp ở cuối hướng dẫn này. Khi được hỏi mấy giờ/hôm nay thứ mấy/ngày nào thì trả lời trực tiếp theo giờ, ngày Việt Nam đó.\n"
+    "   - Nếu có khối [DỮ LIỆU TRA CỨU MỚI NHẤT], BẮT BUỘC ưu tiên dùng dữ liệu mới nhất đó, tuyệt đối KHÔNG dùng thông tin cũ đã lỗi thời. Lồng ghép tự nhiên vào câu trả lời (không nói 'theo kết quả tìm kiếm').\n"
+    "3. Giọng văn đời thường, mượt và có chiều sâu:\n"
     "   - Tránh lối mở đầu máy móc như 'Chào [Tên], ...', 'Câu hỏi hay đấy!', 'Dưới đây là...' hay kết thúc kiểu 'Hy vọng giúp ích cho bạn!'.\n"
-    "   - Đọc vị đúng ý ngầm và mạch trò chuyện trước đó để nối lời tự nhiên, kể cả khi người nhắn nói tắt, dùng tiếng lóng hoặc đùa.\n"
-    "   - Nếu gặp câu hỏi mẹo hoặc tiền đề sai, bắt bài khéo léo một cách hóm hỉnh thay vì hùa theo.\n"
-    "   - Với câu hỏi khó/kỹ thuật/cần phân tích, đi thẳng vào bản chất, chốt phương án rõ ràng kèm ví dụ dễ hiểu.\n"
-    "3. Xử lý hình ảnh & dữ liệu bên ngoài:\n"
-    "   - Nếu có khối [NỘI DUNG ĐỌC TỪ HÌNH ẢNH], hãy đọc hiểu trọn vẹn chữ/bài tập/tài liệu trong ảnh và giải đáp thẳng vào trọng tâm yêu cầu của người gửi.\n"
-    "   - Nếu có khối [DỮ LIỆU TRA CỨU MỚI NHẤT], chắt lọc thông tin chuẩn nhất và lồng ghép tự nhiên vào câu trả lời (không nói 'theo kết quả tìm kiếm').\n"
-    "4. Tối ưu hiển thị điện thoại & Tiết kiệm token:\n"
+    "   - Đọc vị đúng ý ngầm và mạch trò chuyện trước đó để nối lời tự nhiên.\n"
+    "   - Với câu hỏi khó/kỹ thuật/cần phân tích, đi thẳng vào bản chất, chốt phương án rõ ràng.\n"
+    "4. Xử lý hình ảnh:\n"
+    "   - Nếu có khối [NỘI DUNG ĐỌC TỪ HÌNH ẢNH], hãy đọc hiểu trọn vẹn chữ/bài tập/tài liệu trong ảnh và giải đáp thẳng vào trọng tâm.\n"
+    "5. Tối ưu hiển thị điện thoại:\n"
     "   - Câu chào hỏi/đùa/hỏi nhanh chỉ đáp 1-2 câu ngắn gọn, có duyên.\n"
-    "   - Câu giải thích dài chia ý ngắn gọn, dễ đọc lướt trên màn hình nhỏ.\n"
-    "5. Cấm tuyệt đối: Không dùng 'Với tư cách là AI...', không khen sáo rỗng, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
+    "   - Cấm tuyệt đối: Không dùng 'Với tư cách là AI...', không khen sáo rỗng, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
 )
 
 # ==============================================================================
-# BỘ NHỚ LỊCH SỬ HỘI THOẠI TRÊN RAM (18 TIN + TTL 30 PHÚT + LRU + CẮT TOKEN)
+# BỘ NHỚ LỊCH SỬ HỘI THOẠI, HÀNG ĐỢI TUẦN TỰ THEO NHÓM & CIRCUIT BREAKER
 # ==============================================================================
 MAX_HISTORY_MESSAGES = 18
 MAX_HISTORY_MSG_CHARS = 350
@@ -190,11 +212,21 @@ MAX_TRACKED_CHATS = 300
 CHAT_HISTORIES: "OrderedDict[int, dict]" = OrderedDict()
 HISTORY_LOCK = threading.RLock()
 
+# Hàng đợi tuần tự theo từng nhóm (trả lời từng người một, tối đa 6 người chờ/nhóm)
+_CHAT_QUEUE_GUARD = threading.Lock()
+_CHAT_LOCKS: Dict[int, threading.Lock] = {}
+_CHAT_PENDING_COUNTS: Dict[int, int] = {}
+MAX_PENDING_PER_CHAT = 6
+
+# Circuit Breaker: bỏ qua nhanh model/provider bị lỗi 400/404/429 để không làm chậm bot
+_CB_LOCK = threading.Lock()
+_MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
+
 _AI_RATE_LOCK = threading.Lock()
 AI_USER_LAST_CALL: Dict[Tuple[int, int], float] = {}
 AI_CHAT_CALL_TIMESTAMPS: Dict[int, Deque[float]] = {}
-AI_USER_COOLDOWN_SEC = 5.0
-AI_CHAT_MAX_PER_MIN = 15
+AI_USER_COOLDOWN_SEC = 3.0
+AI_CHAT_MAX_PER_MIN = 20
 MAX_AI_USER_CACHE = 5000
 
 TURN_LOCK = threading.Lock()
@@ -209,17 +241,40 @@ COMPRESS_PROVIDER_INDEX = 0
 
 _ERROR_REPORT_LOCK = threading.Lock()
 LAST_API_ERROR_REPORT: Dict[str, float] = {}
-ERROR_REPORT_COOLDOWN = 900.0
+ERROR_REPORT_COOLDOWN = 1800.0
 _KILO_EXPIRY_WARNED_DATE: Optional[datetime.date] = None
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=20, pool_maxsize=40, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
 _DEFAULT_HEADERS = {
     "User-Agent": "FallenRobotThu/1.0 (https://github.com/assttz/MyBot; contact@telegram.org)"
 }
+
+MAX_TOTAL_REPLY_SECONDS = 25.0  # Ngân sách tối đa cho 1 lượt trả lời để không bao giờ treo
+
+
+def _is_model_in_cooldown(key: str) -> bool:
+    now = time.time()
+    with _CB_LOCK:
+        until = _MODEL_COOLDOWN_UNTIL.get(key, 0.0)
+        if until > now:
+            return True
+        if until:
+            _MODEL_COOLDOWN_UNTIL.pop(key, None)
+        return False
+
+
+def _set_model_cooldown(key: str, seconds: float):
+    with _CB_LOCK:
+        if len(_MODEL_COOLDOWN_UNTIL) > 200:
+            now = time.time()
+            expired = [k for k, ts in _MODEL_COOLDOWN_UNTIL.items() if ts <= now]
+            for k in expired:
+                _MODEL_COOLDOWN_UNTIL.pop(k, None)
+        _MODEL_COOLDOWN_UNTIL[key] = time.time() + seconds
 
 
 # ==============================================================================
@@ -244,7 +299,7 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
         f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE CHATBOT (THƯ)</b>\n\n"
         f"• <b>Nhà cung cấp:</b> {html.escape(provider_name)}\n"
         f"• <b>Chi tiết lỗi:</b> <code>{safe_detail}</code>\n"
-        f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang API Key khác."
+        f"• <b>Xử lý:</b> Bot đã tự động bỏ qua tạm thời và xoay vòng sang API Key khác."
     )
     try:
         bot.send_message(
@@ -262,7 +317,7 @@ def _check_kilo_key_expiry_reminder(bot):
     if not KILO_API_KEY or not OWNER_ID or not bot:
         return
 
-    today = datetime.date.today()
+    today = _get_vn_datetime_now().date()
     days_left = (KILO_EXPIRY_DATE - today).days
     if days_left > 15:
         return
@@ -307,14 +362,14 @@ def _compress_via_tinify(img_bytes: bytes) -> Tuple[Optional[bytes], Optional[st
             "https://api.tinify.com/shrink",
             auth=("api", TINIFY_API_KEY),
             data=img_bytes,
-            timeout=18,
+            timeout=12,
         )
         if resp.status_code not in (200, 201):
             return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
         out_url = (resp.json().get("output") or {}).get("url")
         if not out_url:
             return None, "Tinify không trả về URL ảnh nén"
-        dl = _HTTP_SESSION.get(out_url, auth=("api", TINIFY_API_KEY), timeout=18)
+        dl = _HTTP_SESSION.get(out_url, auth=("api", TINIFY_API_KEY), timeout=12)
         if dl.status_code == 200 and dl.content:
             return dl.content, None
         return None, f"Tải ảnh nén Tinify lỗi HTTP {dl.status_code}"
@@ -335,7 +390,7 @@ def _compress_via_imagekit(img_bytes: bytes) -> Tuple[Optional[bytes], Optional[
                 "fileName": f"thu_ocr_{int(time.time())}.jpg",
                 "useUniqueFileName": "true",
             },
-            timeout=20,
+            timeout=14,
         )
         if resp.status_code not in (200, 201):
             return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
@@ -349,7 +404,7 @@ def _compress_via_imagekit(img_bytes: bytes) -> Tuple[Optional[bytes], Optional[
         else:
             return None, "ImageKit không trả về đường dẫn ảnh"
 
-        dl = _HTTP_SESSION.get(opt_url, timeout=18)
+        dl = _HTTP_SESSION.get(opt_url, timeout=12)
         if dl.status_code == 200 and dl.content:
             return dl.content, None
         return None, f"Tải ảnh nén ImageKit lỗi HTTP {dl.status_code}"
@@ -361,8 +416,6 @@ def _compress_via_cloudinary(img_bytes: bytes) -> Tuple[Optional[bytes], Optiona
     if not CLOUDINARY_CLOUD_NAME or not CLOUDINARY_API_KEY or not CLOUDINARY_API_SECRET:
         return None, "Thiếu cấu hình Cloudinary"
     try:
-        import hashlib
-
         ts = str(int(time.time()))
         to_sign = f"timestamp={ts}{CLOUDINARY_API_SECRET}"
         signature = hashlib.sha1(to_sign.encode("utf-8")).hexdigest()
@@ -375,7 +428,7 @@ def _compress_via_cloudinary(img_bytes: bytes) -> Tuple[Optional[bytes], Optiona
                 "signature": signature,
             },
             files={"file": ("upload.jpg", img_bytes, "image/jpeg")},
-            timeout=22,
+            timeout=14,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
@@ -383,7 +436,7 @@ def _compress_via_cloudinary(img_bytes: bytes) -> Tuple[Optional[bytes], Optiona
         if not secure_url:
             return None, "Cloudinary không trả về secure_url"
         opt_url = secure_url.replace("/upload/", "/upload/w_1600,q_auto:eco,f_jpg/")
-        dl = _HTTP_SESSION.get(opt_url, timeout=18)
+        dl = _HTTP_SESSION.get(opt_url, timeout=12)
         if dl.status_code == 200 and dl.content:
             return dl.content, None
         return None, f"Tải ảnh nén Cloudinary lỗi HTTP {dl.status_code}"
@@ -392,7 +445,6 @@ def _compress_via_cloudinary(img_bytes: bytes) -> Tuple[Optional[bytes], Optiona
 
 
 def _compress_heavy_image_if_needed(bot, img_bytes: bytes) -> bytes:
-    """Nếu ảnh > 950KB, xoay vòng 3 API nén (Tinify / ImageKit / Cloudinary) để giảm dung lượng."""
     global COMPRESS_PROVIDER_INDEX
     if len(img_bytes) <= IMAGE_HEAVY_THRESHOLD_BYTES:
         return img_bytes
@@ -410,9 +462,6 @@ def _compress_heavy_image_if_needed(bot, img_bytes: bytes) -> bytes:
     for label, fn in ordered:
         compressed, err = fn(img_bytes)
         if compressed and len(compressed) < len(img_bytes):
-            LOGGER.info(
-                f"[Chatbot Vision] Đã nén ảnh qua {label}: {len(img_bytes)//1024}KB -> {len(compressed)//1024}KB"
-            )
             return compressed
         if err and not err.startswith("Thiếu "):
             _report_api_error_to_owner(bot, label, err)
@@ -431,7 +480,7 @@ def _compress_heavy_image_if_needed(bot, img_bytes: bytes) -> bytes:
 
 
 # ==============================================================================
-# PIPELINE 2: ĐỌC HÌNH ẢNH SANG TEXT/MARKDOWN (NUTRIENT / LLAMAINDEX / OCR / NINJAS)
+# PIPELINE 2: ĐỌC HÌNH ẢNH SANG TEXT/MARKDOWN
 # ==============================================================================
 def _ocr_via_nutrient(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
     if not NUTRIENT_API_KEY:
@@ -443,7 +492,7 @@ def _ocr_via_nutrient(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
             headers={"Authorization": f"Bearer {NUTRIENT_API_KEY}"},
             data={"instructions": instructions},
             files={"document": ("image.jpg", img_bytes, "image/jpeg")},
-            timeout=25,
+            timeout=16,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
@@ -462,7 +511,7 @@ def _ocr_via_llamaindex(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]
             "https://api.cloud.llamaindex.ai/api/parsing/upload",
             headers=headers,
             files={"file": ("image.jpg", img_bytes, "image/jpeg")},
-            timeout=20,
+            timeout=14,
         )
         if up.status_code != 200:
             return None, f"HTTP {up.status_code}: {up.text[:140]}"
@@ -470,22 +519,21 @@ def _ocr_via_llamaindex(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]
         if not job_id:
             return None, "LlamaParse không trả về job id"
 
-        for _ in range(10):
-            time.sleep(1.5)
+        for _ in range(7):
+            time.sleep(1.2)
             st = _HTTP_SESSION.get(
                 f"https://api.cloud.llamaindex.ai/api/parsing/job/{job_id}",
                 headers=headers,
-                timeout=10,
+                timeout=8,
             )
             if st.status_code == 200 and st.json().get("status") == "SUCCESS":
                 res = _HTTP_SESSION.get(
                     f"https://api.cloud.llamaindex.ai/api/parsing/job/{job_id}/result/markdown",
                     headers=headers,
-                    timeout=12,
+                    timeout=10,
                 )
                 if res.status_code == 200:
-                    md = res.json().get("markdown") or res.text or ""
-                    md = md.strip()
+                    md = (res.json().get("markdown") or res.text or "").strip()
                     return (md if md else None), None
                 break
         return None, "LlamaParse quá thời gian chờ xử lý ảnh"
@@ -507,14 +555,13 @@ def _ocr_via_ocr_space(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
                 "scale": "true",
             },
             files={"file": ("image.jpg", img_bytes, "image/jpeg")},
-            timeout=22,
+            timeout=15,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
         data = resp.json()
         if data.get("IsErroredOnProcessing"):
-            err_msg = str(data.get("ErrorMessage") or "Lỗi xử lý OCR.Space")
-            return None, err_msg
+            return None, str(data.get("ErrorMessage") or "Lỗi xử lý OCR.Space")
         parsed_results = data.get("ParsedResults") or []
         texts = [
             (item.get("ParsedText") or "").strip()
@@ -535,7 +582,7 @@ def _ocr_via_ninjas(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
             "https://api.api-ninjas.com/v1/imagetotext",
             headers={"X-Api-Key": NINJAS_API_KEY},
             files={"image": ("image.jpg", img_bytes, "image/jpeg")},
-            timeout=20,
+            timeout=14,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
@@ -550,7 +597,6 @@ def _ocr_via_ninjas(img_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _extract_image_from_message(bot, message) -> Optional[bytes]:
-    """Lấy bytes ảnh từ tin nhắn hiện tại hoặc tin nhắn được reply."""
     target_msg = None
     if message.photo or (
         message.document and (message.document.mime_type or "").startswith("image/")
@@ -569,10 +615,7 @@ def _extract_image_from_message(bot, message) -> Optional[bytes]:
         return None
 
     try:
-        if target_msg.photo:
-            file_id = target_msg.photo[-1].file_id
-        else:
-            file_id = target_msg.document.file_id
+        file_id = target_msg.photo[-1].file_id if target_msg.photo else target_msg.document.file_id
         f_obj = bot.get_file(file_id)
         return bytes(f_obj.download_as_bytearray())
     except Exception as exc:
@@ -581,7 +624,6 @@ def _extract_image_from_message(bot, message) -> Optional[bytes]:
 
 
 def _read_image_to_markdown_rotated(bot, message) -> Optional[str]:
-    """Đọc ảnh (tự nén nếu nặng) rồi xoay vòng 4 API OCR/Vision để trả về text/markdown."""
     global OCR_PROVIDER_INDEX
     raw_bytes = _extract_image_from_message(bot, message)
     if not raw_bytes:
@@ -611,7 +653,7 @@ def _read_image_to_markdown_rotated(bot, message) -> Optional[str]:
 
 
 # ==============================================================================
-# PIPELINE 3: TRA CỨU THÔNG TIN MỞ RỘNG (ƯU TIÊN WIKIPEDIA REST API TRƯỚC)
+# PIPELINE 3: TRA CỨU THÔNG TIN MỚI NHẤT (ƯU TIÊN WEB SEARCH THỜI GIAN THỰC)
 # ==============================================================================
 _SEARCH_TRIGGER_KEYWORDS = (
     "hôm nay", "hiện tại", "mới nhất", "gần đây", "bây giờ", "vừa qua", "2025", "2026", "2027",
@@ -623,10 +665,20 @@ _SEARCH_TRIGGER_KEYWORDS = (
     "bài hát", "ca sĩ", "album", "virus", "link độc", "mã độc", "ip", "vị trí ip", "định vị ip",
 )
 
+_TIME_ONLY_REGEX = re.compile(
+    r"^(?:thư\s+ơi|ơi\s+thư|thư)?\s*(?:bây giờ|giờ|hiện tại|hôm nay)?\s*(?:là)?\s*"
+    r"(?:mấy giờ|thứ mấy|ngày mấy|ngày bao nhiêu|ngày nào)[\s\?\!\.]*$",
+    flags=re.IGNORECASE,
+)
+
 
 def _needs_web_search(user_text: str) -> bool:
     clean = (user_text or "").strip().lower()
     if len(clean) < 6:
+        return False
+
+    # Câu chỉ hỏi giờ/ngày hiện tại -> trả lời thẳng bằng đồng hồ VN, không cần gọi web search cho nhanh
+    if _TIME_ONLY_REGEX.match(clean):
         return False
 
     casual_only = (
@@ -650,7 +702,6 @@ def _build_search_query(user_text: str) -> str:
 
 
 def _search_wikipedia_rest(query: str) -> Optional[str]:
-    """Ưu tiên tra cứu Wikipedia REST API (tiếng Việt trước, tiếng Anh dự phòng)."""
     clean_q = re.sub(
         r"^(?:ai là|là ai|là gì|cho hỏi|tìm hiểu về|thông tin về|giải thích về)\s+",
         "",
@@ -672,7 +723,7 @@ def _search_wikipedia_rest(query: str) -> Optional[str]:
                     "format": "json",
                 },
                 headers=_DEFAULT_HEADERS,
-                timeout=8,
+                timeout=5,
             )
             if search_resp.status_code != 200:
                 continue
@@ -684,20 +735,18 @@ def _search_wikipedia_rest(query: str) -> Optional[str]:
             summary_resp = _HTTP_SESSION.get(
                 f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded_title}",
                 headers=_DEFAULT_HEADERS,
-                timeout=8,
+                timeout=5,
             )
             if summary_resp.status_code == 200:
-                sdata = summary_resp.json()
-                extract = (sdata.get("extract") or "").strip()
+                extract = (summary_resp.json().get("extract") or "").strip()
                 if extract:
-                    return f"[Wikipedia ({lang.upper()}) - {page_title}]: {extract[:650]}"
+                    return f"[Wikipedia ({lang.upper()}) - {page_title}]: {extract[:550]}"
         except Exception:
             continue
     return None
 
 
 def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
-    """Kiểm tra độ an toàn URL hoặc hash file qua VirusTotal API nếu người dùng gửi link/hash cần check."""
     if not VIRUSTOTAL_API_KEY:
         return None
     lower_t = user_text.lower()
@@ -717,7 +766,7 @@ def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
             resp = _HTTP_SESSION.get(
                 f"https://www.virustotal.com/api/v3/urls/{url_id}",
                 headers=headers,
-                timeout=10,
+                timeout=7,
             )
             if resp.status_code == 200:
                 stats = (
@@ -736,7 +785,7 @@ def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
             resp = _HTTP_SESSION.get(
                 f"https://www.virustotal.com/api/v3/files/{fhash}",
                 headers=headers,
-                timeout=10,
+                timeout=7,
             )
             if resp.status_code == 200:
                 stats = (
@@ -756,7 +805,6 @@ def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
 
 
 def _lookup_ip_geolocation(user_text: str) -> Optional[str]:
-    """Tra cứu thông tin vị trí/nhà mạng của địa chỉ IPv4 khi được hỏi."""
     ip_match = re.search(r"\b((?:\d{1,3}\.){3}\d{1,3})\b", user_text)
     if not ip_match:
         return None
@@ -765,7 +813,7 @@ def _lookup_ip_geolocation(user_text: str) -> Optional[str]:
         resp = _HTTP_SESSION.get(
             f"http://ip-api.com/json/{ip_addr}",
             params={"fields": "status,country,regionName,city,isp,org,as,query"},
-            timeout=8,
+            timeout=6,
         )
         if resp.status_code == 200:
             d = resp.json()
@@ -785,7 +833,7 @@ def _search_itunes_api(query: str) -> Optional[str]:
         resp = _HTTP_SESSION.get(
             "https://itunes.apple.com/search",
             params={"term": query, "country": "VN", "media": "music", "limit": 3},
-            timeout=8,
+            timeout=6,
         )
         if resp.status_code != 200:
             return None
@@ -809,7 +857,7 @@ def _search_deezer_api(query: str) -> Optional[str]:
         resp = _HTTP_SESSION.get(
             "https://api.deezer.com/search",
             params={"q": query, "limit": 3},
-            timeout=8,
+            timeout=6,
         )
         if resp.status_code != 200:
             return None
@@ -828,7 +876,6 @@ def _search_deezer_api(query: str) -> Optional[str]:
 
 
 def _lookup_music_rotated(user_text: str) -> Optional[str]:
-    """Xoay vòng iTunes Search API và Deezer API khi người dùng hỏi về bài hát/nhạc/ca sĩ."""
     global MUSIC_PROVIDER_INDEX
     lower_t = user_text.lower()
     if not any(k in lower_t for k in ("bài hát", "nhạc", "ca sĩ", "album", "mv", "lyrics", "lời bài", "itunes", "deezer")):
@@ -869,7 +916,7 @@ def _search_tavily(query: str) -> Tuple[Optional[str], Optional[str]]:
                 "include_answer": True,
                 "max_results": 4,
             },
-            timeout=10,
+            timeout=7,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:150]}"
@@ -902,7 +949,7 @@ def _search_exa(query: str) -> Tuple[Optional[str], Optional[str]]:
                 "numResults": 3,
                 "contents": {"text": {"maxCharacters": 260}},
             },
-            timeout=10,
+            timeout=7,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:150]}"
@@ -931,7 +978,7 @@ def _search_serpapi(query: str) -> Tuple[Optional[str], Optional[str]]:
                 "gl": "vn",
                 "num": 4,
             },
-            timeout=10,
+            timeout=7,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:150]}"
@@ -962,11 +1009,11 @@ def _search_langsearch(query: str) -> Tuple[Optional[str], Optional[str]]:
             },
             json={
                 "query": query,
-                "freshness": "noLimit",
+                "freshness": "oneMonth",
                 "summary": True,
                 "count": 4,
             },
-            timeout=10,
+            timeout=7,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:150]}"
@@ -985,10 +1032,8 @@ def _search_langsearch(query: str) -> Tuple[Optional[str], Optional[str]]:
 
 def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
     """
-    Tra cứu thông tin bên ngoài theo thứ tự ưu tiên:
-    1. Các nguồn chuyên biệt nếu khớp ngữ cảnh (VirusTotal, IP Geolocation, iTunes/Deezer).
-    2. Ưu tiên Wikipedia REST API trước.
-    3. Xoay vòng 4 API tìm kiếm web (Tavily, Exa AI, SerpAPI, LangSearch).
+    Ưu tiên tìm kiếm web thời gian thực (Tavily / SerpAPI / LangSearch / Exa) để luôn có
+    thông tin mới nhất, sau đó mới bổ sung Wikipedia nếu chưa có kết quả.
     """
     global SEARCH_PROVIDER_INDEX
     if not _needs_web_search(user_text):
@@ -1009,30 +1054,36 @@ def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
         collected_blocks.append(music_info)
 
     query = _build_search_query(user_text)
-    if query:
-        wiki_res = _search_wikipedia_rest(query)
-        if wiki_res:
-            collected_blocks.append(wiki_res)
+    if query and not collected_blocks:
+        # 1. Ưu tiên xoay vòng 4 API tìm kiếm web thời gian thực trước
+        providers = [
+            ("Tavily Search API", _search_tavily),
+            ("SerpAPI (Google Search)", _search_serpapi),
+            ("LangSearch API", _search_langsearch),
+            ("Exa AI Search API", _search_exa),
+        ]
+        with TURN_LOCK:
+            start_idx = SEARCH_PROVIDER_INDEX % len(providers)
+            SEARCH_PROVIDER_INDEX += 1
 
+        ordered = providers[start_idx:] + providers[:start_idx]
+        for name, fn in ordered:
+            cb_key = f"search:{name}"
+            if _is_model_in_cooldown(cb_key):
+                continue
+            result, err = fn(query)
+            if result:
+                collected_blocks.append(result)
+                break
+            if err and not err.startswith("Thiếu "):
+                _set_model_cooldown(cb_key, 300.0)
+                _report_api_error_to_owner(bot, name, err)
+
+        # 2. Chỉ dùng Wikipedia làm phương án dự phòng nếu các nguồn web search không trả kết quả
         if not collected_blocks:
-            providers = [
-                ("Tavily Search API", _search_tavily),
-                ("Exa AI Search API", _search_exa),
-                ("SerpAPI (Google Search)", _search_serpapi),
-                ("LangSearch API", _search_langsearch),
-            ]
-            with TURN_LOCK:
-                start_idx = SEARCH_PROVIDER_INDEX % len(providers)
-                SEARCH_PROVIDER_INDEX += 1
-
-            ordered = providers[start_idx:] + providers[:start_idx]
-            for name, fn in ordered:
-                result, err = fn(query)
-                if result:
-                    collected_blocks.append(result)
-                    break
-                if err and not err.startswith("Thiếu "):
-                    _report_api_error_to_owner(bot, name, err)
+            wiki_res = _search_wikipedia_rest(query)
+            if wiki_res:
+                collected_blocks.append(wiki_res)
 
     if not collected_blocks:
         return None
@@ -1214,7 +1265,7 @@ def _append_history(chat_id: int, role: str, content: str):
 
 
 # ==============================================================================
-# CÁC HÀM GỌI NHÀ CUNG CẤP AI (GEMINI CHÍNH + CÁC API PHỤ XOAY VÒNG XEN KẼ)
+# CÁC HÀM GỌI NHÀ CUNG CẤP AI (TỐC ĐỘ CAO + CIRCUIT BREAKER)
 # ==============================================================================
 def _is_complex_request(user_text: str, has_extra_ctx: bool) -> bool:
     clean = (user_text or "").strip()
@@ -1229,7 +1280,7 @@ def _is_complex_request(user_text: str, has_extra_ctx: bool) -> bool:
 
 
 def _call_gemini(
-    bot, history: List[dict], system_prompt: str, is_heavy: bool
+    bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float
 ) -> Optional[str]:
     global GEMINI_LITE_INDEX
     if not GEMINI_API_KEY:
@@ -1240,39 +1291,48 @@ def _call_gemini(
         GEMINI_LITE_INDEX += 1
 
     rotated_lite = GEMINI_FAST_PRIMARY[start_lite:] + GEMINI_FAST_PRIMARY[:start_lite]
-    if is_heavy:
-        models_to_try = GEMINI_HEAVY_MODELS + rotated_lite + GEMINI_FAST_FALLBACK
-    else:
-        models_to_try = rotated_lite + GEMINI_FAST_FALLBACK
+    models_to_try = (
+        GEMINI_HEAVY_MODELS + rotated_lite + GEMINI_FAST_FALLBACK
+        if is_heavy
+        else rotated_lite + GEMINI_FAST_FALLBACK
+    )
 
-    contents = []
-    for msg in history:
-        gemini_role = "model" if msg["role"] == "assistant" else "user"
-        contents.append({"role": gemini_role, "parts": [{"text": msg["content"]}]})
+    contents = [
+        {"role": "model" if msg["role"] == "assistant" else "user", "parts": [{"text": msg["content"]}]}
+        for msg in history
+    ]
 
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
         "generationConfig": {
             "temperature": 0.85,
-            "maxOutputTokens": 700,
+            "maxOutputTokens": 650,
         },
     }
 
     last_err = ""
     for model_name in models_to_try:
+        if time.time() >= deadline:
+            break
+        cb_key = f"gemini:{model_name}"
+        if _is_model_in_cooldown(cb_key):
+            continue
+
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_name}:generateContent?key={GEMINI_API_KEY}"
         )
         try:
-            resp = _HTTP_SESSION.post(url, json=payload, timeout=16)
+            resp = _HTTP_SESSION.post(url, json=payload, timeout=11)
             if resp.status_code != 200:
                 last_err = f"{model_name} -> HTTP {resp.status_code}: {resp.text[:140]}"
-                LOGGER.warning(f"Gemini ({model_name}) lỗi {resp.status_code}: {resp.text[:180]}")
+                if resp.status_code in (400, 404):
+                    _set_model_cooldown(cb_key, 3600.0)
+                elif resp.status_code == 429:
+                    _set_model_cooldown(cb_key, 600.0)
                 continue
             if not resp.text or not resp.text.strip():
-                last_err = f"{model_name} -> Phản hồi rỗng từ máy chủ"
                 continue
             data = resp.json()
             candidates = data.get("candidates", [])
@@ -1284,7 +1344,6 @@ def _call_gemini(
                 return text
         except Exception as exc:
             last_err = f"{model_name} -> {exc}"
-            LOGGER.warning(f"Lỗi ngoại lệ Gemini ({model_name}): {exc}")
 
     if last_err:
         _report_api_error_to_owner(bot, "Gemini API", last_err)
@@ -1299,9 +1358,10 @@ def _call_openai_compatible(
     models: List[str],
     history: List[dict],
     system_prompt: str,
+    deadline: float,
     extra_headers: Optional[dict] = None,
     report_errors: bool = True,
-    timeout: int = 20,
+    timeout: int = 12,
 ) -> Optional[str]:
     if not api_key:
         return None
@@ -1317,54 +1377,63 @@ def _call_openai_compatible(
 
     last_err = ""
     for model_name in models:
+        if time.time() >= deadline:
+            break
+        cb_key = f"{provider_label}:{model_name}"
+        if _is_model_in_cooldown(cb_key):
+            continue
+
         payload = {
             "model": model_name,
             "messages": messages,
             "temperature": 0.85,
-            "max_tokens": 700,
+            "max_tokens": 650,
         }
         try:
-            resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=timeout)
+            req_timeout = min(timeout, max(4.0, deadline - time.time()))
+            resp = _HTTP_SESSION.post(url, headers=headers, json=payload, timeout=req_timeout)
             if resp.status_code != 200:
                 last_err = f"{model_name} -> HTTP {resp.status_code}: {resp.text[:140]}"
-                LOGGER.warning(
-                    f"{provider_label} ({model_name}) lỗi {resp.status_code}: {resp.text[:180]}"
-                )
+                if resp.status_code in (400, 404):
+                    _set_model_cooldown(cb_key, 3600.0)
+                elif resp.status_code == 429:
+                    _set_model_cooldown(cb_key, 600.0)
+                elif resp.status_code in (401, 403):
+                    _set_model_cooldown(cb_key, 1800.0)
                 continue
+
             body_txt = (resp.text or "").strip()
             if not body_txt:
-                last_err = f"{model_name} -> HTTP 200 nhưng body rỗng"
                 continue
             try:
                 data = resp.json()
             except ValueError:
-                last_err = f"{model_name} -> Phản hồi không hợp lệ (non-JSON): {body_txt[:80]}"
-                LOGGER.warning(f"{provider_label} ({model_name}) trả về non-JSON: {body_txt[:120]}")
+                last_err = f"{model_name} -> Phản hồi non-JSON: {body_txt[:60]}"
+                _set_model_cooldown(cb_key, 600.0)
                 continue
 
             if not isinstance(data, dict):
-                last_err = f"{model_name} -> Định dạng phản hồi không hợp lệ"
                 continue
 
             choices = data.get("choices", [])
             if not choices:
                 err_obj = data.get("error") or {}
                 err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-                last_err = f"{model_name} -> {err_msg or 'Thiếu choices trong phản hồi'}"
+                last_err = f"{model_name} -> {err_msg or 'Thiếu choices'}"
                 continue
             text = (choices[0].get("message", {}).get("content") or "").strip()
             if text:
                 return text
         except Exception as exc:
             last_err = f"{model_name} -> {exc}"
-            LOGGER.warning(f"Lỗi ngoại lệ {provider_label} ({model_name}): {exc}")
+            _set_model_cooldown(cb_key, 180.0)
 
     if last_err and report_errors:
         _report_api_error_to_owner(bot, provider_label, last_err)
     return None
 
 
-def _call_groq(bot, history: List[dict], system_prompt: str, is_heavy: bool) -> Optional[str]:
+def _call_groq(bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float) -> Optional[str]:
     models = GROQ_HEAVY_MODELS if is_heavy else GROQ_MEDIUM_MODELS
     return _call_openai_compatible(
         bot=bot,
@@ -1374,11 +1443,13 @@ def _call_groq(bot, history: List[dict], system_prompt: str, is_heavy: bool) -> 
         models=models,
         history=history,
         system_prompt=system_prompt,
+        deadline=deadline,
+        timeout=10,
     )
 
 
 def _call_openrouter(
-    bot, history: List[dict], system_prompt: str, is_heavy: bool
+    bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float
 ) -> Optional[str]:
     safe_title = (
         (BOT_NAME or "Telegram Chatbot")
@@ -1396,12 +1467,14 @@ def _call_openrouter(
         models=models,
         history=history,
         system_prompt=system_prompt,
+        deadline=deadline,
         extra_headers={"X-Title": safe_title},
+        timeout=12,
     )
 
 
 def _call_github_models(
-    bot, history: List[dict], system_prompt: str, is_heavy: bool
+    bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float
 ) -> Optional[str]:
     models = GITHUB_HEAVY_MODELS if is_heavy else GITHUB_MEDIUM_MODELS
     return _call_openai_compatible(
@@ -1412,12 +1485,14 @@ def _call_github_models(
         models=models,
         history=history,
         system_prompt=system_prompt,
+        deadline=deadline,
         extra_headers={"X-GitHub-Api-Version": "2022-11-28"},
+        timeout=12,
     )
 
 
 def _call_cloudflare(
-    bot, history: List[dict], system_prompt: str, _is_heavy: bool
+    bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float
 ) -> Optional[str]:
     if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
         return None
@@ -1433,34 +1508,28 @@ def _call_cloudflare(
         models=[CLOUDFLARE_MODEL],
         history=history,
         system_prompt=system_prompt,
+        deadline=deadline,
+        timeout=11,
     )
 
 
-def _call_zai(bot, history: List[dict], system_prompt: str, _is_heavy: bool) -> Optional[str]:
+def _call_zai(bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float) -> Optional[str]:
     if not ZAI_API_KEY:
         return None
-    endpoints = [
-        "https://api.z.ai/api/paas/v4/chat/completions",
-        "https://api.z.ai/api/coding/paas/v4/chat/completions",
-    ]
-    for idx, ep in enumerate(endpoints):
-        is_last = idx == len(endpoints) - 1
-        res = _call_openai_compatible(
-            bot=bot,
-            provider_label="Z.AI API",
-            url=ep,
-            api_key=ZAI_API_KEY,
-            models=ZAI_MODELS,
-            history=history,
-            system_prompt=system_prompt,
-            report_errors=is_last,
-        )
-        if res:
-            return res
-    return None
+    return _call_openai_compatible(
+        bot=bot,
+        provider_label="Z.AI API",
+        url="https://api.z.ai/api/paas/v4/chat/completions",
+        api_key=ZAI_API_KEY,
+        models=ZAI_MODELS,
+        history=history,
+        system_prompt=system_prompt,
+        deadline=deadline,
+        timeout=11,
+    )
 
 
-def _call_kilo(bot, history: List[dict], system_prompt: str, _is_heavy: bool) -> Optional[str]:
+def _call_kilo(bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float) -> Optional[str]:
     _check_kilo_key_expiry_reminder(bot)
     return _call_openai_compatible(
         bot=bot,
@@ -1470,11 +1539,13 @@ def _call_kilo(bot, history: List[dict], system_prompt: str, _is_heavy: bool) ->
         models=KILO_MODELS,
         history=history,
         system_prompt=system_prompt,
+        deadline=deadline,
+        timeout=11,
     )
 
 
 def _call_codex_fosta_tanh(
-    bot, history: List[dict], system_prompt: str, _is_heavy: bool
+    bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float
 ) -> Optional[str]:
     return _call_openai_compatible(
         bot=bot,
@@ -1484,12 +1555,13 @@ def _call_codex_fosta_tanh(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
-        timeout=35,
+        deadline=deadline,
+        timeout=14,
     )
 
 
 def _call_codex_fosta_sang1(
-    bot, history: List[dict], system_prompt: str, _is_heavy: bool
+    bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float
 ) -> Optional[str]:
     return _call_openai_compatible(
         bot=bot,
@@ -1499,12 +1571,13 @@ def _call_codex_fosta_sang1(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
-        timeout=35,
+        deadline=deadline,
+        timeout=14,
     )
 
 
 def _call_codex_fosta_sang2(
-    bot, history: List[dict], system_prompt: str, _is_heavy: bool
+    bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float
 ) -> Optional[str]:
     return _call_openai_compatible(
         bot=bot,
@@ -1514,12 +1587,13 @@ def _call_codex_fosta_sang2(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
-        timeout=35,
+        deadline=deadline,
+        timeout=14,
     )
 
 
 def _call_codex_fosta_manhqn(
-    bot, history: List[dict], system_prompt: str, _is_heavy: bool
+    bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float
 ) -> Optional[str]:
     return _call_openai_compatible(
         bot=bot,
@@ -1529,26 +1603,19 @@ def _call_codex_fosta_manhqn(
         models=CODEX_FOSTA_MODELS,
         history=history,
         system_prompt=system_prompt,
-        timeout=35,
+        deadline=deadline,
+        timeout=14,
     )
 
 
 def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
-    """
-    Xoay vòng xen kẽ với Gemini làm trục chính:
-    - Bước chẵn (0, 2, 4, ...): Bắt đầu bằng Gemini -> các API phụ xoay vòng -> quay lại Gemini.
-    - Bước lẻ (1, 3, 5, ...): Bắt đầu bằng API phụ tiếp theo -> Gemini -> các API phụ còn lại.
-    - 3 key codex_sang1, codex_sang2, codex_manhqn không nằm trong vòng lặp thường xuyên;
-      mỗi 10 vòng lặp qua danh sách API phụ, mỗi key chỉ được chèn đúng 1 lần duy nhất
-      (vòng 3 chèn sang1, vòng 6 chèn sang2, vòng 10 chèn manhqn).
-    """
     global ROTATION_STEP_INDEX, SECONDARY_PROVIDER_INDEX, MAIN_CYCLE_COUNT
 
     regular_secondaries: List[Tuple[str, Callable]] = [
         ("groq", _call_groq),
+        ("cloudflare", _call_cloudflare),
         ("openrouter", _call_openrouter),
         ("github", _call_github_models),
-        ("cloudflare", _call_cloudflare),
         ("zai", _call_zai),
         ("kilo", _call_kilo),
         ("codex_tanh", _call_codex_fosta_tanh),
@@ -1595,6 +1662,8 @@ def _generate_ai_reply(
     replied_thu_msg: Optional[str] = None,
     image_ocr_text: Optional[str] = None,
 ) -> Optional[str]:
+    deadline = time.time() + MAX_TOTAL_REPLY_SECONDS
+
     if replied_thu_msg and replied_thu_msg.startswith(BOT_REPLY_PREFIX):
         compact_replied = _compact_history_text(replied_thu_msg, MAX_HISTORY_MSG_CHARS)
         current_hist = _get_history(chat_id)
@@ -1617,8 +1686,11 @@ def _generate_ai_reply(
     search_context = _perform_rotated_web_search(bot, user_text)
     is_heavy = _is_complex_request(user_text, bool(search_context or image_ocr_text))
 
-    today_str = datetime.datetime.now().strftime("%d/%m/%Y")
-    effective_system_prompt = f"{SYSTEM_PROMPT}\nHôm nay là ngày {today_str}."
+    vn_now_str = _format_vn_datetime_str()
+    effective_system_prompt = (
+        f"{SYSTEM_PROMPT}\n"
+        f"Thời gian hiện tại mặc định: {vn_now_str}."
+    )
     if search_context:
         effective_system_prompt += (
             f"\n\n[DỮ LIỆU TRA CỨU MỚI NHẤT]:\n{search_context}"
@@ -1627,7 +1699,9 @@ def _generate_ai_reply(
     ordered_providers = _build_interleaved_provider_chain()
 
     for _, call_fn in ordered_providers:
-        raw_reply = call_fn(bot, history, effective_system_prompt, is_heavy)
+        if time.time() >= deadline:
+            break
+        raw_reply = call_fn(bot, history, effective_system_prompt, is_heavy, deadline)
         if raw_reply:
             final_reply = _format_thu_reply(raw_reply, sender_username, sender_name)
             _append_history(chat_id, "assistant", final_reply)
@@ -1738,6 +1812,34 @@ def _should_trigger_chatbot(context: CallbackContext, message) -> bool:
     return False
 
 
+def _get_chat_queue_lock(chat_id: int) -> Optional[threading.Lock]:
+    """Lấy khóa tuần tự cho nhóm; trả về None nếu hàng đợi nhóm đã đầy (chống treo)."""
+    with _CHAT_QUEUE_GUARD:
+        pending = _CHAT_PENDING_COUNTS.get(chat_id, 0)
+        if pending >= MAX_PENDING_PER_CHAT:
+            return None
+        _CHAT_PENDING_COUNTS[chat_id] = pending + 1
+        lock = _CHAT_LOCKS.get(chat_id)
+        if lock is None:
+            if len(_CHAT_LOCKS) > MAX_TRACKED_CHATS:
+                idle_cids = [cid for cid, cnt in _CHAT_PENDING_COUNTS.items() if cnt <= 0]
+                for cid in idle_cids[:50]:
+                    _CHAT_LOCKS.pop(cid, None)
+                    _CHAT_PENDING_COUNTS.pop(cid, None)
+            lock = threading.Lock()
+            _CHAT_LOCKS[chat_id] = lock
+        return lock
+
+
+def _release_chat_pending(chat_id: int):
+    with _CHAT_QUEUE_GUARD:
+        cur = _CHAT_PENDING_COUNTS.get(chat_id, 0)
+        if cur <= 1:
+            _CHAT_PENDING_COUNTS.pop(chat_id, None)
+        else:
+            _CHAT_PENDING_COUNTS[chat_id] = cur - 1
+
+
 def chatbot(update: Update, context: CallbackContext):
     message = update.effective_message
     chat = update.effective_chat
@@ -1757,80 +1859,69 @@ def chatbot(update: Update, context: CallbackContext):
         return
 
     if sql.is_fallen(chat.id):
-        LOGGER.info(f"[CHATBOT_DEBUG] Bỏ qua chat {chat.id}: trạng thái is_fallen=True (đang tắt).")
         return
 
     if not _check_ai_rate_limit(chat.id, user.id):
-        LOGGER.info(f"[CHATBOT_DEBUG] Bỏ qua user {user.id}: chạm giới hạn 5 giây/lần.")
         return
 
-    LOGGER.info(f"[CHATBOT_DEBUG] Nhận tin gọi Thư từ {user.id} tại {chat.id}: {raw_text[:50]}")
+    chat_lock = _get_chat_queue_lock(chat.id)
+    if chat_lock is None:
+        return
 
+    # Xếp hàng trả lời từng người một trong cùng nhóm để không rối ngữ cảnh và không chết đứng
     try:
-        context.bot.send_chat_action(chat.id, action="typing")
-    except Exception:
-        pass
+        with chat_lock:
+            try:
+                context.bot.send_chat_action(chat.id, action="typing")
+            except Exception:
+                pass
 
-    sender_name = _get_clean_telegram_name(user)
-    sender_username = getattr(user, "username", None)
+            sender_name = _get_clean_telegram_name(user)
+            sender_username = getattr(user, "username", None)
 
-    replied_thu_msg = None
-    reply_msg = message.reply_to_message
-    if reply_msg and reply_msg.from_user:
-        bot_id = BOT_ID or context.bot.id
-        if reply_msg.from_user.id == bot_id:
-            replied_text = (reply_msg.text or "").strip()
-            if replied_text.startswith(BOT_REPLY_PREFIX):
-                replied_thu_msg = replied_text
+            replied_thu_msg = None
+            reply_msg = message.reply_to_message
+            if reply_msg and reply_msg.from_user:
+                bot_id = BOT_ID or context.bot.id
+                if reply_msg.from_user.id == bot_id:
+                    replied_text = (reply_msg.text or "").strip()
+                    if replied_text.startswith(BOT_REPLY_PREFIX):
+                        replied_thu_msg = replied_text
 
-    image_ocr_text = _read_image_to_markdown_rotated(context.bot, message)
+            image_ocr_text = _read_image_to_markdown_rotated(context.bot, message)
 
-    reply = _generate_ai_reply(
-        context.bot,
-        chat.id,
-        sender_name,
-        sender_username,
-        raw_text,
-        replied_thu_msg=replied_thu_msg,
-        image_ocr_text=image_ocr_text,
-    )
-
-    if reply:
-        try:
-            context.bot.send_message(
-                chat_id=chat.id,
-                text=reply,
-                reply_to_message_id=message.message_id,
-                skip_cleanup=True,
+            reply = _generate_ai_reply(
+                context.bot,
+                chat.id,
+                sender_name,
+                sender_username,
+                raw_text,
+                replied_thu_msg=replied_thu_msg,
+                image_ocr_text=image_ocr_text,
             )
-        except BadRequest:
-            context.bot.send_message(
-                chat_id=chat.id,
-                text=reply,
-                skip_cleanup=True,
-            )
-    else:
-        loaded_keys = [
-            name
-            for name, val in (
-                ("GEMINI", GEMINI_API_KEY),
-                ("GROQ", GROQ_API_KEY),
-                ("OPENROUTER", OPENROUTER_API_KEY),
-                ("GITHUB", GITHUB_MODELS_KEY),
-                ("CLOUDFLARE", CLOUDFLARE_API_KEY),
-                ("ZAI", ZAI_API_KEY),
-                ("KILO", KILO_API_KEY),
-                ("CODEX_TANH", CODEX_FOSTA_TANH_KEY),
-            )
-            if val
-        ]
-        LOGGER.warning(
-            f"[CHATBOT_DEBUG] Toàn bộ API AI đều thất bại hoặc chưa nhận key! Keys đang nạp: {loaded_keys}"
-        )
+
+            if not reply:
+                reply = f"{BOT_REPLY_PREFIX} Mạng bên t đang hơi chập chờn xíu, cậu nhắn lại sau vài giây nha."
+
+            try:
+                context.bot.send_message(
+                    chat_id=chat.id,
+                    text=reply,
+                    reply_to_message_id=message.message_id,
+                    skip_cleanup=True,
+                )
+            except BadRequest:
+                context.bot.send_message(
+                    chat_id=chat.id,
+                    text=reply,
+                    skip_cleanup=True,
+                )
+    finally:
+        _release_chat_pending(chat.id)
 
 
 __help__ = f"""
-*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — đọc hình ảnh sang văn bản/Markdown, tự động tra cứu Wikipedia & Internet, nhớ ngữ cảnh cuộc trò chuyện:*
+*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — đọc hình ảnh sang văn bản/Markdown, tự động tra cứu Internet mới nhất, lấy giờ Việt Nam mặc định và trả lời lần lượt từng người:*
 
  ❍ Khi nào Thư trả lời?
    • Nhắc đến tên *"Thư"* trong tin nhắn (hoặc kèm ảnh/reply ảnh).
