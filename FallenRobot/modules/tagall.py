@@ -1,7 +1,7 @@
 import html
 import threading
 import time
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 
 from telegram import ParseMode, Update
 from telegram.error import BadRequest, RetryAfter, Unauthorized
