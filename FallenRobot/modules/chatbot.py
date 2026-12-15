@@ -1855,7 +1855,7 @@ CHATBOT_HANDLER = MessageHandler(
 dispatcher.add_handler(ADD_CHAT_HANDLER)
 dispatcher.add_handler(CHATBOTK_HANDLER)
 dispatcher.add_handler(RM_CHAT_HANDLER)
-dispatcher.add_handler(CHATBOT_HANDLER, group=5)
+dispatcher.add_handler(CHATBOT_HANDLER, group=20)
 
 __handlers__ = [
     ADD_CHAT_HANDLER,
