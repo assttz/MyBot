@@ -1,7 +1,5 @@
 import datetime
 import html
-import os
-import re
 import threading
 import time
 import unicodedata
@@ -18,14 +16,13 @@ from telegram.ext import CallbackContext, CommandHandler, Filters
 
 from FallenRobot import LOGGER, OWNER_ID, dispatcher
 from FallenRobot.modules.ranking import (
-    CLOUDFLARE_ACCOUNT_ID,
-    CLOUDFLARE_API_KEY,
-    HUGGINGFACE_API_KEY,
-    POLLINATIONS_API_KEY,
+    HUGGINGFACE_API_KEYS,
+    POLLINATIONS_API_KEYS,
     _get_cached_user_avatar,
     _load_font,
     _measure_text_width,
     _normalize_vn_text,
+    call_cloudflare_image_rotated,
 )
 
 # ==============================================================================
@@ -35,6 +32,8 @@ USE_AI_BUBBLE_TEXTURE = False
 
 _QNOTE_API_LOCK = threading.Lock()
 _QNOTE_API_INDEX = 0
+_QNOTE_POLLINATIONS_IDX = 0
+_QNOTE_HF_IDX = 0
 _QNOTE_ERR_REPORT_TS: Dict[str, float] = {}
 _QNOTE_ERR_COOLDOWN = 900.0
 
@@ -44,7 +43,7 @@ QNOTE_COOLDOWN_SECONDS = 5.0
 _QNOTE_SEMAPHORE = threading.Semaphore(2)
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=6, pool_maxsize=12, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 
 # Bảng màu tên người gửi đặc trưng của Telegram Dark Mode
@@ -78,7 +77,7 @@ def _report_qnote_api_error_to_owner(bot, provider_name: str, detail: str):
         f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE QNOTE (STICKER QUOTE)</b>\n\n"
         f"• <b>Nhà cung cấp:</b> {html.escape(provider_name)}\n"
         f"• <b>Chi tiết lỗi:</b> <code>{safe_detail}</code>\n"
-        f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang API tạo ảnh khác hoặc dùng bộ vẽ chuẩn Telegram."
+        f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang node/API tạo ảnh khác hoặc dùng bộ vẽ chuẩn Telegram."
     )
     try:
         bot.send_message(
@@ -109,15 +108,28 @@ def _check_qnote_cooldown(chat_id: int, user_id: int) -> float:
 
 
 def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
-    global _QNOTE_API_INDEX
+    global _QNOTE_API_INDEX, _QNOTE_POLLINATIONS_IDX, _QNOTE_HF_IDX
     prompt_desc = (
         "Subtle dark slate navy chat bubble texture, smooth matte dark blue-gray #212936, "
         "minimalist, no text, no watermark, 512x512"
     )
 
+    def _call_cloudflare_img() -> Tuple[Optional[bytes], Optional[str]]:
+        return call_cloudflare_image_rotated(
+            prompt_desc=prompt_desc,
+            http_session=_HTTP_SESSION,
+            timeout=16,
+            max_nodes_try=3,
+        )
+
     def _call_pollinations() -> Tuple[Optional[bytes], Optional[str]]:
-        if not POLLINATIONS_API_KEY:
+        global _QNOTE_POLLINATIONS_IDX
+        if not POLLINATIONS_API_KEYS:
             return None, "Thiếu POLLINATIONS_API_KEY"
+        with _QNOTE_API_LOCK:
+            k_idx = _QNOTE_POLLINATIONS_IDX % len(POLLINATIONS_API_KEYS)
+            _QNOTE_POLLINATIONS_IDX += 1
+        p_key = POLLINATIONS_API_KEYS[k_idx]
         try:
             encoded_prompt = urllib.parse.quote(prompt_desc)
             url = (
@@ -126,7 +138,7 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
             )
             resp = _HTTP_SESSION.get(
                 url,
-                headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"},
+                headers={"Authorization": f"Bearer {p_key}"},
                 timeout=14,
             )
             if resp.status_code != 200 or not resp.content:
@@ -137,51 +149,14 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
         except Exception as exc:
             return None, str(exc)
 
-    def _call_cloudflare_img() -> Tuple[Optional[bytes], Optional[str]]:
-        if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
-            return None, "Thiếu CLOUDFLARE_API_KEY hoặc CLOUDFLARE_ACCOUNT_ID"
-        cf_models = [
-            "@cf/black-forest-labs/flux-1-schnell",
-            "@cf/bytedance/stable-diffusion-xl-lightning",
-        ]
-        last_err = ""
-        for model_id in cf_models:
-            try:
-                url = (
-                    f"https://api.cloudflare.com/client/v4/accounts/"
-                    f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/{model_id}"
-                )
-                resp = _HTTP_SESSION.post(
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {CLOUDFLARE_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={"prompt": prompt_desc},
-                    timeout=16,
-                )
-                if resp.status_code != 200 or not resp.content:
-                    last_err = f"{model_id} -> HTTP {resp.status_code}: {resp.text[:140]}"
-                    continue
-                if "image" not in resp.headers.get("Content-Type", ""):
-                    try:
-                        import base64
-
-                        b64_str = (resp.json().get("result") or {}).get("image")
-                        if b64_str:
-                            return base64.b64decode(b64_str), None
-                    except Exception:
-                        pass
-                    last_err = f"{model_id} -> Phản hồi không chứa ảnh"
-                    continue
-                return resp.content, None
-            except Exception as exc:
-                last_err = f"{model_id} -> {exc}"
-        return None, last_err
-
     def _call_huggingface_img() -> Tuple[Optional[bytes], Optional[str]]:
-        if not HUGGINGFACE_API_KEY:
+        global _QNOTE_HF_IDX
+        if not HUGGINGFACE_API_KEYS:
             return None, "Thiếu HUGGINGFACE_API_KEY"
+        with _QNOTE_API_LOCK:
+            k_idx = _QNOTE_HF_IDX % len(HUGGINGFACE_API_KEYS)
+            _QNOTE_HF_IDX += 1
+        hf_key = HUGGINGFACE_API_KEYS[k_idx]
         hf_models = [
             "black-forest-labs/FLUX.1-schnell",
             "stabilityai/stable-diffusion-3.5-large-turbo",
@@ -193,7 +168,7 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
                 resp = _HTTP_SESSION.post(
                     url,
                     headers={
-                        "Authorization": f"Bearer {HUGGINGFACE_API_KEY}",
+                        "Authorization": f"Bearer {hf_key}",
                         "Content-Type": "application/json",
                     },
                     json={"inputs": prompt_desc},
@@ -211,8 +186,8 @@ def _try_generate_ai_sticker_bg(bot) -> Optional[Image.Image]:
         return None, last_err
 
     providers = [
+        ("Cloudflare Image AI (10-Node Proxy)", _call_cloudflare_img),
         ("Pollinations AI", _call_pollinations),
-        ("Cloudflare Image AI", _call_cloudflare_img),
         ("HuggingFace Image API", _call_huggingface_img),
     ]
 
@@ -309,13 +284,13 @@ def render_quote_sticker_webp(
 ) -> BytesIO:
     """
     Render Sticker Telegram đạt chuẩn kỹ thuật chính thức:
-    - Chiều rộng canvas luôn là 512px, chiều cao <= 512px (Telegram nhận diện 100% là Static Sticker,
+    - Chiều rộng canvas luôn là 512px, chiều cao <= 512px (Telegram nhận diện là Static Sticker,
       không phóng to gây vỡ nét, cho phép lưu vào mục Yêu thích / gói sticker).
     - Vẽ ở độ phân giải 2x (1024px) rồi thu nhỏ bằng LANCZOS để khử răng cưa bo góc và chữ.
     - Nền ngoài trong suốt hoàn toàn, dung lượng tối ưu < 512KB.
     """
     TARGET_W = 512
-    SCALE = 2  # Vẽ 1024px rồi hạ xuống 512px để nét siêu mịn
+    SCALE = 2
     W = TARGET_W * SCALE
 
     clean_name = _sanitize_display_name(sender_name)
@@ -333,7 +308,6 @@ def render_quote_sticker_webp(
     dummy_img = Image.new("RGBA", (W, 512 * SCALE), (0, 0, 0, 0))
     dummy_draw = ImageDraw.Draw(dummy_img)
 
-    # Kích thước và khoảng cách chuẩn Telegram Mobile (nhân SCALE 2x)
     av_size = 56 * SCALE
     av_x = 6 * SCALE
     gap_av_bubble = 10 * SCALE
@@ -377,7 +351,6 @@ def render_quote_sticker_webp(
     )
     H = min(512 * SCALE, bubble_h + (12 * SCALE))
 
-    # Canvas luôn giữ chiều rộng cố định 1024px (sau khi resize = đúng 512px) với nền trong suốt
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
     bubble_y1 = (H - bubble_h) // 2
@@ -455,7 +428,6 @@ def render_quote_sticker_webp(
     time_y = bubble_y2 - pad_bottom - (14 * SCALE)
     draw.text((time_x, time_y), msg_time_str, font=font_time, fill=(148, 163, 184, 235))
 
-    # Hạ độ phân giải từ 1024px xuống đúng 512px (chuẩn Telegram Sticker)
     target_h = max(1, min(512, round(H / SCALE)))
     final_sticker = canvas.resize((TARGET_W, target_h), Image.LANCZOS)
 
@@ -578,7 +550,7 @@ def qnote_command(update: Update, context: CallbackContext):
 
 
 def __stats__():
-    return "• Tính năng tạo Sticker Quote (/qnote) chuẩn 512px đang hoạt động."
+    return "• Tính năng tạo Sticker Quote (/qnote) chuẩn 512px (xoay vòng 10-Node Cloudflare) đang hoạt động."
 
 
 def __migrate__(old_chat_id, new_chat_id):
