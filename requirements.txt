@@ -21,3 +21,4 @@ sqlalchemy==1.4.49
 tornado==6.1
 ujson
 yt-dlp
+httpx
