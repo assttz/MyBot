@@ -66,22 +66,39 @@ def _format_vn_datetime_str() -> str:
     return f"{now.strftime('%H:%M')}, {weekday}, ngày {now.strftime('%d/%m/%Y')} (giờ Việt Nam, UTC+7)"
 
 
+def _parse_csv_env(*env_names: str) -> List[str]:
+    items: List[str] = []
+    for name in env_names:
+        raw = os.environ.get(name, "").strip()
+        if raw:
+            for part in raw.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in items:
+                    items.append(cleaned)
+    return items
+
+
 # ==============================================================================
-# CẤU HÌNH API KEYS TỪ BIẾN MÔI TRƯỜNG RENDER (ENVIRONMENT VARIABLES)
+# CẤU HÌNH API KEYS & PROXY WORKERS TỪ BIẾN MÔI TRƯỜNG RENDER
 # ==============================================================================
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-GITHUB_MODELS_KEY = (
-    os.environ.get("GITHUB_MODELS_API_KEY", "").strip()
-    or os.environ.get("GITHUB_TOKEN", "").strip()
+GEMINI_API_KEYS = _parse_csv_env("GEMINI_API_KEYS", "GEMINI_API_KEY")
+GROQ_API_KEYS = _parse_csv_env("GROQ_API_KEYS", "GROQ_API_KEY")
+OPENROUTER_API_KEYS = _parse_csv_env("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY")
+GITHUB_MODELS_KEYS = _parse_csv_env(
+    "GITHUB_MODELS_API_KEYS", "GITHUB_MODELS_API_KEY", "GITHUB_TOKEN"
 )
-CLOUDFLARE_API_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
-CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-HUGGINGFACE_API_KEY = (
-    os.environ.get("HUGGINGFACE_API_KEY", "").strip()
-    or os.environ.get("HF_TOKEN", "").strip()
+CLOUDFLARE_API_KEYS = _parse_csv_env("CLOUDFLARE_API_KEYS", "CLOUDFLARE_API_KEY")
+CLOUDFLARE_ACCOUNT_IDS = _parse_csv_env("CLOUDFLARE_ACCOUNT_IDS", "CLOUDFLARE_ACCOUNT_ID")
+HUGGINGFACE_API_KEYS = _parse_csv_env(
+    "HUGGINGFACE_API_KEYS", "HUGGINGFACE_API_KEY", "HF_TOKEN"
 )
+
+# Danh sách Cloudflare Reverse Proxy Workers (tương ứng 1-1 với CLOUDFLARE_ACCOUNT_IDS)
+AI_PROXY_URLS = [
+    u.rstrip("/")
+    for u in _parse_csv_env("AI_PROXY_URLS", "AI_PROXY_URL")
+]
+AI_PROXY_SECRET = os.environ.get("AI_PROXY_SECRET", "").strip()
 
 ZAI_API_KEY = os.environ.get("ZAI_API_KEY", "").strip()
 KILO_API_KEY = os.environ.get("KILO_API_KEY", "").strip()
@@ -96,7 +113,7 @@ CODEX_FOSTA_SANG1_KEY = os.environ.get("CODEX_FOSTA_SANG1_KEY", "").strip()
 CODEX_FOSTA_SANG2_KEY = os.environ.get("CODEX_FOSTA_SANG2_KEY", "").strip()
 CODEX_FOSTA_MANHQN_KEY = os.environ.get("CODEX_FOSTA_MANHQN_KEY", "").strip()
 
-# API Keys OCR dự phòng (chỉ dùng khi cả 6 API Vision đều bận)
+# API Keys OCR dự phòng
 NUTRIENT_API_KEY = os.environ.get("NUTRIENT_API_KEY", "").strip()
 OCR_SPACE_API_KEY = os.environ.get("OCR_SPACE_API_KEY", "").strip()
 NINJAS_API_KEY = os.environ.get("NINJAS_API_KEY", "").strip()
@@ -109,7 +126,7 @@ SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY", "").strip()
 LANGSEARCH_API_KEY = os.environ.get("LANGSEARCH_API_KEY", "").strip()
 
 # ==============================================================================
-# CẤU HÌNH XOAY VÒNG MODEL THEO TẦNG & NHÀ CUNG CẤP (TEXT + VISION)
+# CẤU HÌNH MODEL THEO TẦNG & NHÀ CUNG CẤP (TEXT + VISION)
 # ==============================================================================
 GEMINI_FAST_PRIMARY = [
     "gemini-3.5-flash-lite",
@@ -170,7 +187,7 @@ CODEX_FOSTA_MODELS = [
     "gpt-6-luna",
 ]
 
-# --- VISION MODELS (HỖ TRỢ XEM ẢNH CHỮ + ẢNH THƯỜNG / MEME / CẢNH VẬT) ---
+# --- VISION MODELS ---
 GEMINI_VISION_MODELS = [
     "gemini-2.5-flash-lite",
     "gemini-3.1-flash-lite-preview",
@@ -224,7 +241,7 @@ SYSTEM_PROMPT = (
 )
 
 # ==============================================================================
-# BỘ NHỚ LỊCH SỬ HỘI THOẠI TRÊN RAM (18 TIN + TTL 30 PHÚT + LRU + CẮT TOKEN)
+# BỘ NHỚ LỊCH SỬ HỘI THOẠI & BỘ ĐẾM XOAY VÒNG ROUND-ROBIN ĐỒNG BỘ
 # ==============================================================================
 MAX_HISTORY_MESSAGES = 18
 MAX_HISTORY_MSG_CHARS = 350
@@ -235,13 +252,11 @@ MAX_TRACKED_CHATS = 300
 CHAT_HISTORIES: "OrderedDict[int, dict]" = OrderedDict()
 HISTORY_LOCK = threading.RLock()
 
-# Hàng đợi tuần tự theo từng nhóm (trả lời từng người một, tối đa 6 người chờ/nhóm)
 _CHAT_QUEUE_GUARD = threading.Lock()
 _CHAT_LOCKS: Dict[int, threading.Lock] = {}
 _CHAT_PENDING_COUNTS: Dict[int, int] = {}
 MAX_PENDING_PER_CHAT = 6
 
-# Circuit Breaker: bỏ qua tạm thời model/provider lỗi 400/401/403/404/429
 _CB_LOCK = threading.Lock()
 _MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
 
@@ -262,13 +277,23 @@ SEARCH_PROVIDER_INDEX = 0
 MUSIC_PROVIDER_INDEX = 0
 OCR_PROVIDER_INDEX = 0
 
+# Con trỏ xoay vòng riêng cho từng pool key / proxy node
+_POOL_COUNTERS: Dict[str, int] = {
+    "proxy_node": 0,
+    "gemini_key": 0,
+    "groq_key": 0,
+    "openrouter_key": 0,
+    "github_key": 0,
+    "hf_key": 0,
+}
+
 _ERROR_REPORT_LOCK = threading.Lock()
 LAST_API_ERROR_REPORT: Dict[str, float] = {}
 ERROR_REPORT_COOLDOWN = 1800.0
 _KILO_EXPIRY_WARNED_DATE: Optional[datetime.date] = None
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=20, pool_maxsize=40, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=30, pool_maxsize=60, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
@@ -277,6 +302,60 @@ _DEFAULT_HEADERS = {
 }
 
 MAX_TOTAL_REPLY_SECONDS = 32.0
+
+
+def _next_pool_index(pool_name: str, size: int) -> int:
+    if size <= 0:
+        return 0
+    with TURN_LOCK:
+        cur = _POOL_COUNTERS.get(pool_name, 0)
+        _POOL_COUNTERS[pool_name] = (cur + 1) % size
+        return cur % size
+
+
+def _pick_rotated_key(pool_name: str, keys: List[str]) -> str:
+    if not keys:
+        return ""
+    idx = _next_pool_index(pool_name, len(keys))
+    return keys[idx]
+
+
+def _get_rotated_proxy_nodes() -> List[Tuple[int, str, str, str]]:
+    """
+    Trả về danh sách các node Proxy Worker đã xoay vòng theo Round-Robin:
+    Mỗi phần tử là tuple: (node_index, proxy_url, cf_account_id, cf_api_key_fallback)
+    Đảm bảo proxy_url[i] luôn đi kèm đúng cf_account_ids[i] và cf_api_keys[i].
+    """
+    n_proxies = len(AI_PROXY_URLS)
+    n_cf_accs = len(CLOUDFLARE_ACCOUNT_IDS)
+    total_nodes = max(n_proxies, n_cf_accs)
+    if total_nodes == 0:
+        return []
+
+    nodes: List[Tuple[int, str, str, str]] = []
+    for i in range(total_nodes):
+        p_url = AI_PROXY_URLS[i % n_proxies] if n_proxies > 0 else ""
+        acc_id = (
+            CLOUDFLARE_ACCOUNT_IDS[i]
+            if i < n_cf_accs
+            else (CLOUDFLARE_ACCOUNT_IDS[i % n_cf_accs] if n_cf_accs > 0 else "")
+        )
+        cf_key = (
+            CLOUDFLARE_API_KEYS[i]
+            if i < len(CLOUDFLARE_API_KEYS)
+            else (CLOUDFLARE_API_KEYS[i % len(CLOUDFLARE_API_KEYS)] if CLOUDFLARE_API_KEYS else "")
+        )
+        nodes.append((i + 1, p_url, acc_id, cf_key))
+
+    start_idx = _next_pool_index("proxy_node", len(nodes))
+    return nodes[start_idx:] + nodes[:start_idx]
+
+
+def _build_proxy_headers(base_headers: Optional[dict] = None, use_proxy: bool = False) -> dict:
+    hdrs = dict(base_headers) if base_headers else {}
+    if use_proxy and AI_PROXY_SECRET:
+        hdrs["x-proxy-secret"] = AI_PROXY_SECRET
+    return hdrs
 
 
 def _is_model_in_cooldown(key: str) -> bool:
@@ -292,7 +371,7 @@ def _is_model_in_cooldown(key: str) -> bool:
 
 def _set_model_cooldown(key: str, seconds: float):
     with _CB_LOCK:
-        if len(_MODEL_COOLDOWN_UNTIL) > 250:
+        if len(_MODEL_COOLDOWN_UNTIL) > 400:
             now = time.time()
             expired = [k for k, ts in _MODEL_COOLDOWN_UNTIL.items() if ts <= now]
             for k in expired:
@@ -313,16 +392,16 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
         last_ts = LAST_API_ERROR_REPORT.get(err_key, 0.0)
         if (now - last_ts) < ERROR_REPORT_COOLDOWN:
             return
-        if len(LAST_API_ERROR_REPORT) > 100:
+        if len(LAST_API_ERROR_REPORT) > 120:
             LAST_API_ERROR_REPORT.clear()
         LAST_API_ERROR_REPORT[err_key] = now
 
     safe_detail = html.escape((detail or "Không có phản hồi / Timeout")[:280])
     msg_text = (
-        f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE CHATBOT (THƯ)</b>\n\n"
-        f"• <b>Nhà cung cấp:</b> {html.escape(provider_name)}\n"
+        f"⚠️ <b>CẢNH BÁO LỖI API / PROXY — MODULE CHATBOT (THƯ)</b>\n\n"
+        f"• <b>Nguồn:</b> {html.escape(provider_name)}\n"
         f"• <b>Chi tiết lỗi:</b> <code>{safe_detail}</code>\n"
-        f"• <b>Xử lý:</b> Bot đã tự động bỏ qua tạm thời và xoay vòng sang API Key khác."
+        f"• <b>Xử lý:</b> Bot đã tự động bỏ qua tạm thời và xoay vòng sang node/key khác."
     )
     try:
         bot.send_message(
@@ -378,7 +457,6 @@ def _check_kilo_key_expiry_reminder(bot):
 # PIPELINE 1: TẢI & NÉN ẢNH CỤC BỘ BẰNG PILLOW (TIẾT KIỆM TOKEN & RAM)
 # ==============================================================================
 def _extract_and_optimize_image(bot, message) -> Optional[bytes]:
-    """Lấy bytes ảnh từ tin nhắn hiện tại hoặc tin nhắn được reply, thu gọn về <= 1024px JPEG."""
     target_msg = None
     if message.photo or (
         message.document and (message.document.mime_type or "").startswith("image/")
@@ -421,12 +499,13 @@ def _extract_and_optimize_image(bot, message) -> Optional[bytes]:
 
 
 # ==============================================================================
-# PIPELINE 2: VISION ĐA PHƯƠNG THỨC (XOAY VÒNG 6 API: GEMINI / GROQ / OR / CF / HF / Z.AI)
+# PIPELINE 2: VISION ĐA PHƯƠNG THỨC (XOAY VÒNG 6 API QUA 10 PROXY WORKERS)
 # ==============================================================================
 def _call_vision_gemini(
     bot, history: List[dict], system_prompt: str, img_b64: str, deadline: float
 ) -> Optional[str]:
-    if not GEMINI_API_KEY:
+    api_key = _pick_rotated_key("gemini_key", GEMINI_API_KEYS)
+    if not api_key:
         return None
 
     contents = []
@@ -456,7 +535,7 @@ def _call_vision_gemini(
 
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={GEMINI_API_KEY}"
+            f"{model_name}:generateContent?key={api_key}"
         )
         try:
             req_timeout = min(18.0, max(6.0, deadline - time.time()))
@@ -497,6 +576,8 @@ def _call_openai_vision_compatible(
     deadline: float,
     extra_headers: Optional[dict] = None,
     timeout: int = 16,
+    max_models_try: int = 3,
+    cb_scope: str = "",
 ) -> Optional[str]:
     if not api_key:
         return None
@@ -528,10 +609,11 @@ def _call_openai_vision_compatible(
         headers.update(extra_headers)
 
     last_err = ""
-    for model_name in models:
+    scope_prefix = f"{cb_scope}:" if cb_scope else ""
+    for model_name in models[:max_models_try]:
         if time.time() >= deadline:
             break
-        cb_key = f"vision_{provider_label}:{model_name}"
+        cb_key = f"vision_{scope_prefix}{provider_label}:{model_name}"
         if _is_model_in_cooldown(cb_key):
             continue
 
@@ -550,8 +632,8 @@ def _call_openai_vision_compatible(
                     _set_model_cooldown(cb_key, 3600.0)
                 elif resp.status_code == 429:
                     _set_model_cooldown(cb_key, 600.0)
-                elif resp.status_code in (401, 403):
-                    _set_model_cooldown(cb_key, 10800.0)
+                elif resp.status_code in (401, 403, 502):
+                    _set_model_cooldown(cb_key, 3600.0)
                 continue
 
             data = resp.json()
@@ -573,11 +655,37 @@ def _call_openai_vision_compatible(
 def _call_vision_groq(
     bot, history: List[dict], system_prompt: str, img_b64: str, deadline: float
 ) -> Optional[str]:
+    nodes = _get_rotated_proxy_nodes()
+    fallback_key = _pick_rotated_key("groq_key", GROQ_API_KEYS)
+
+    if nodes:
+        for node_idx, p_url, _, _ in nodes[:2]:
+            if not p_url or time.time() >= deadline:
+                continue
+            res = _call_openai_vision_compatible(
+                bot=bot,
+                provider_label=f"Groq Vision (Proxy #{node_idx})",
+                url=f"{p_url}/groq/v1/chat/completions",
+                api_key=fallback_key or "proxy_managed",
+                models=GROQ_VISION_MODELS,
+                history=history,
+                system_prompt=system_prompt,
+                img_b64=img_b64,
+                deadline=deadline,
+                extra_headers=_build_proxy_headers(use_proxy=True),
+                timeout=13,
+                max_models_try=1,
+                cb_scope=f"p{node_idx}",
+            )
+            if res:
+                return res
+        return None
+
     return _call_openai_vision_compatible(
         bot=bot,
         provider_label="Groq Vision",
         url="https://api.groq.com/openai/v1/chat/completions",
-        api_key=GROQ_API_KEY,
+        api_key=fallback_key,
         models=GROQ_VISION_MODELS,
         history=history,
         system_prompt=system_prompt,
@@ -597,11 +705,37 @@ def _call_vision_openrouter(
         .strip()
         or "Telegram Chatbot"
     )
+    nodes = _get_rotated_proxy_nodes()
+    fallback_key = _pick_rotated_key("openrouter_key", OPENROUTER_API_KEYS)
+
+    if nodes:
+        for node_idx, p_url, _, _ in nodes[:2]:
+            if not p_url or time.time() >= deadline:
+                continue
+            res = _call_openai_vision_compatible(
+                bot=bot,
+                provider_label=f"OpenRouter Vision (Proxy #{node_idx})",
+                url=f"{p_url}/openrouter/v1/chat/completions",
+                api_key=fallback_key or "proxy_managed",
+                models=OPENROUTER_VISION_MODELS,
+                history=history,
+                system_prompt=system_prompt,
+                img_b64=img_b64,
+                deadline=deadline,
+                extra_headers=_build_proxy_headers({"X-Title": safe_title}, use_proxy=True),
+                timeout=15,
+                max_models_try=1,
+                cb_scope=f"p{node_idx}",
+            )
+            if res:
+                return res
+        return None
+
     return _call_openai_vision_compatible(
         bot=bot,
         provider_label="OpenRouter Vision",
         url="https://openrouter.ai/api/v1/chat/completions",
-        api_key=OPENROUTER_API_KEY,
+        api_key=fallback_key,
         models=OPENROUTER_VISION_MODELS,
         history=history,
         system_prompt=system_prompt,
@@ -615,34 +749,47 @@ def _call_vision_openrouter(
 def _call_vision_cloudflare(
     bot, history: List[dict], system_prompt: str, img_b64: str, deadline: float
 ) -> Optional[str]:
-    if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
+    nodes = _get_rotated_proxy_nodes()
+    if not nodes:
         return None
-    url = (
-        f"https://api.cloudflare.com/client/v4/accounts/"
-        f"{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions"
-    )
-    return _call_openai_vision_compatible(
-        bot=bot,
-        provider_label="Cloudflare Vision",
-        url=url,
-        api_key=CLOUDFLARE_API_KEY,
-        models=CLOUDFLARE_VISION_MODELS,
-        history=history,
-        system_prompt=system_prompt,
-        img_b64=img_b64,
-        deadline=deadline,
-        timeout=16,
-    )
+
+    for node_idx, p_url, acc_id, cf_key in nodes[:2]:
+        if not acc_id or time.time() >= deadline:
+            continue
+        api_key = cf_key or ("proxy_managed" if p_url else "")
+        if not api_key:
+            continue
+        base = f"{p_url}/cloudflare" if p_url else "https://api.cloudflare.com/client/v4"
+        url = f"{base}/accounts/{acc_id}/ai/v1/chat/completions"
+        res = _call_openai_vision_compatible(
+            bot=bot,
+            provider_label=f"Cloudflare Vision (#{node_idx})",
+            url=url,
+            api_key=api_key,
+            models=CLOUDFLARE_VISION_MODELS,
+            history=history,
+            system_prompt=system_prompt,
+            img_b64=img_b64,
+            deadline=deadline,
+            extra_headers=_build_proxy_headers(use_proxy=bool(p_url)),
+            timeout=15,
+            max_models_try=1,
+            cb_scope=f"p{node_idx}",
+        )
+        if res:
+            return res
+    return None
 
 
 def _call_vision_huggingface(
     bot, history: List[dict], system_prompt: str, img_b64: str, deadline: float
 ) -> Optional[str]:
+    hf_key = _pick_rotated_key("hf_key", HUGGINGFACE_API_KEYS)
     return _call_openai_vision_compatible(
         bot=bot,
         provider_label="HuggingFace Vision",
         url="https://router.huggingface.co/v1/chat/completions",
-        api_key=HUGGINGFACE_API_KEY,
+        api_key=hf_key,
         models=HUGGINGFACE_VISION_MODELS,
         history=history,
         system_prompt=system_prompt,
@@ -672,7 +819,6 @@ def _call_vision_zai(
 def _call_rotated_vision_reply(
     bot, history: List[dict], system_prompt: str, img_bytes: bytes, deadline: float
 ) -> Optional[str]:
-    """Xoay vòng 6 API Vision (Groq, Gemini, OpenRouter, Cloudflare, HuggingFace, Z.AI) để trả lời trực tiếp 1 bước."""
     global VISION_PROVIDER_INDEX
     img_b64 = base64.b64encode(img_bytes).decode("ascii")
 
@@ -1023,7 +1169,6 @@ def _search_deezer_api(query: str) -> Optional[str]:
 
 
 def _lookup_music_rotated(user_text: str) -> Optional[str]:
-    """Xoay vòng iTunes Search API và Deezer API khi người dùng hỏi về bài hát/nhạc/ca sĩ."""
     global MUSIC_PROVIDER_INDEX
     lower_t = user_text.lower()
     if not any(k in lower_t for k in ("bài hát", "nhạc", "ca sĩ", "album", "mv", "lyrics", "lời bài", "itunes", "deezer")):
@@ -1179,12 +1324,6 @@ def _search_langsearch(query: str) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
-    """
-    Tra cứu thông tin bên ngoài theo thứ tự ưu tiên cập nhật mới nhất:
-    1. Các nguồn chuyên biệt nếu khớp ngữ cảnh (VirusTotal, IP Geolocation, iTunes/Deezer).
-    2. Ưu tiên xoay vòng 4 API tìm kiếm web thời gian thực (Tavily, SerpAPI, LangSearch, Exa AI).
-    3. Chỉ bổ sung Wikipedia REST API nếu các nguồn web search chưa trả kết quả.
-    """
     global SEARCH_PROVIDER_INDEX
     if not _needs_web_search(user_text):
         return None
@@ -1413,7 +1552,7 @@ def _append_history(chat_id: int, role: str, content: str):
 
 
 # ==============================================================================
-# CÁC HÀM GỌI NHÀ CUNG CẤP AI TEXT (GEMINI CHÍNH + CÁC API PHỤ XOAY VÒNG XEN KẼ)
+# CÁC HÀM GỌI NHÀ CUNG CẤP AI TEXT (XOAY VÒNG 10 PROXY WORKERS + MULTI-KEY)
 # ==============================================================================
 def _is_complex_request(user_text: str, has_extra_ctx: bool) -> bool:
     clean = (user_text or "").strip()
@@ -1431,7 +1570,8 @@ def _call_gemini(
     bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float
 ) -> Optional[str]:
     global GEMINI_LITE_INDEX
-    if not GEMINI_API_KEY:
+    api_key = _pick_rotated_key("gemini_key", GEMINI_API_KEYS)
+    if not api_key:
         return None
 
     with TURN_LOCK:
@@ -1468,7 +1608,7 @@ def _call_gemini(
 
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={GEMINI_API_KEY}"
+            f"{model_name}:generateContent?key={api_key}"
         )
         try:
             req_timeout = min(18.0, max(6.0, deadline - time.time()))
@@ -1514,6 +1654,8 @@ def _call_openai_compatible(
     extra_headers: Optional[dict] = None,
     report_errors: bool = True,
     timeout: int = 14,
+    max_models_try: int = 3,
+    cb_scope: str = "",
 ) -> Optional[str]:
     if not api_key:
         return None
@@ -1528,10 +1670,11 @@ def _call_openai_compatible(
         headers.update(extra_headers)
 
     last_err = ""
-    for model_name in models:
+    scope_prefix = f"{cb_scope}:" if cb_scope else ""
+    for model_name in models[:max_models_try]:
         if time.time() >= deadline:
             break
-        cb_key = f"{provider_label}:{model_name}"
+        cb_key = f"{scope_prefix}{provider_label}:{model_name}"
         if _is_model_in_cooldown(cb_key):
             continue
 
@@ -1553,8 +1696,8 @@ def _call_openai_compatible(
                     _set_model_cooldown(cb_key, 3600.0)
                 elif resp.status_code == 429:
                     _set_model_cooldown(cb_key, 600.0)
-                elif resp.status_code in (401, 403):
-                    _set_model_cooldown(cb_key, 10800.0)
+                elif resp.status_code in (401, 403, 502):
+                    _set_model_cooldown(cb_key, 3600.0)
                 continue
             body_txt = (resp.text or "").strip()
             if not body_txt:
@@ -1595,11 +1738,36 @@ def _call_groq(
     bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float
 ) -> Optional[str]:
     models = GROQ_HEAVY_MODELS if is_heavy else GROQ_MEDIUM_MODELS
+    nodes = _get_rotated_proxy_nodes()
+    fallback_key = _pick_rotated_key("groq_key", GROQ_API_KEYS)
+
+    if nodes:
+        for node_idx, p_url, _, _ in nodes[:2]:
+            if not p_url or time.time() >= deadline:
+                continue
+            res = _call_openai_compatible(
+                bot=bot,
+                provider_label=f"Groq API (Proxy #{node_idx})",
+                url=f"{p_url}/groq/v1/chat/completions",
+                api_key=fallback_key or "proxy_managed",
+                models=models,
+                history=history,
+                system_prompt=system_prompt,
+                deadline=deadline,
+                extra_headers=_build_proxy_headers(use_proxy=True),
+                timeout=10,
+                max_models_try=2,
+                cb_scope=f"p{node_idx}",
+            )
+            if res:
+                return res
+        return None
+
     return _call_openai_compatible(
         bot=bot,
         provider_label="Groq API",
         url="https://api.groq.com/openai/v1/chat/completions",
-        api_key=GROQ_API_KEY,
+        api_key=fallback_key,
         models=models,
         history=history,
         system_prompt=system_prompt,
@@ -1619,11 +1787,36 @@ def _call_openrouter(
         or "Telegram Chatbot"
     )
     models = OPENROUTER_HEAVY_MODELS if is_heavy else OPENROUTER_MEDIUM_MODELS
+    nodes = _get_rotated_proxy_nodes()
+    fallback_key = _pick_rotated_key("openrouter_key", OPENROUTER_API_KEYS)
+
+    if nodes:
+        for node_idx, p_url, _, _ in nodes[:2]:
+            if not p_url or time.time() >= deadline:
+                continue
+            res = _call_openai_compatible(
+                bot=bot,
+                provider_label=f"OpenRouter API (Proxy #{node_idx})",
+                url=f"{p_url}/openrouter/v1/chat/completions",
+                api_key=fallback_key or "proxy_managed",
+                models=models,
+                history=history,
+                system_prompt=system_prompt,
+                deadline=deadline,
+                extra_headers=_build_proxy_headers({"X-Title": safe_title}, use_proxy=True),
+                timeout=13,
+                max_models_try=2,
+                cb_scope=f"p{node_idx}",
+            )
+            if res:
+                return res
+        return None
+
     return _call_openai_compatible(
         bot=bot,
         provider_label="OpenRouter API",
         url="https://openrouter.ai/api/v1/chat/completions",
-        api_key=OPENROUTER_API_KEY,
+        api_key=fallback_key,
         models=models,
         history=history,
         system_prompt=system_prompt,
@@ -1637,11 +1830,12 @@ def _call_github_models(
     bot, history: List[dict], system_prompt: str, is_heavy: bool, deadline: float
 ) -> Optional[str]:
     models = GITHUB_HEAVY_MODELS if is_heavy else GITHUB_MEDIUM_MODELS
+    gh_key = _pick_rotated_key("github_key", GITHUB_MODELS_KEYS)
     return _call_openai_compatible(
         bot=bot,
         provider_label="GitHub Models API",
         url="https://models.github.ai/inference/chat/completions",
-        api_key=GITHUB_MODELS_KEY,
+        api_key=gh_key,
         models=models,
         history=history,
         system_prompt=system_prompt,
@@ -1654,23 +1848,35 @@ def _call_github_models(
 def _call_cloudflare(
     bot, history: List[dict], system_prompt: str, _is_heavy: bool, deadline: float
 ) -> Optional[str]:
-    if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
+    nodes = _get_rotated_proxy_nodes()
+    if not nodes:
         return None
-    url = (
-        f"https://api.cloudflare.com/client/v4/accounts/"
-        f"{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions"
-    )
-    return _call_openai_compatible(
-        bot=bot,
-        provider_label="Cloudflare Workers AI",
-        url=url,
-        api_key=CLOUDFLARE_API_KEY,
-        models=[CLOUDFLARE_TEXT_MODEL],
-        history=history,
-        system_prompt=system_prompt,
-        deadline=deadline,
-        timeout=12,
-    )
+
+    for node_idx, p_url, acc_id, cf_key in nodes[:2]:
+        if not acc_id or time.time() >= deadline:
+            continue
+        api_key = cf_key or ("proxy_managed" if p_url else "")
+        if not api_key:
+            continue
+        base = f"{p_url}/cloudflare" if p_url else "https://api.cloudflare.com/client/v4"
+        url = f"{base}/accounts/{acc_id}/ai/v1/chat/completions"
+        res = _call_openai_compatible(
+            bot=bot,
+            provider_label=f"Cloudflare Workers AI (#{node_idx})",
+            url=url,
+            api_key=api_key,
+            models=[CLOUDFLARE_TEXT_MODEL],
+            history=history,
+            system_prompt=system_prompt,
+            deadline=deadline,
+            extra_headers=_build_proxy_headers(use_proxy=bool(p_url)),
+            timeout=11,
+            max_models_try=1,
+            cb_scope=f"p{node_idx}",
+        )
+        if res:
+            return res
+    return None
 
 
 def _call_zai(
@@ -1771,13 +1977,6 @@ def _call_codex_fosta_manhqn(
 
 
 def _build_interleaved_provider_chain() -> List[Tuple[str, Callable]]:
-    """
-    Xoay vòng xen kẽ với Gemini làm trục chính:
-    - Bước chẵn (0, 2, 4, ...): Bắt đầu bằng Gemini -> các API phụ xoay vòng -> quay lại Gemini.
-    - Bước lẻ (1, 3, 5, ...): Bắt đầu bằng API phụ tiếp theo -> Gemini -> các API phụ còn lại.
-    - 3 key codex_sang1, codex_sang2, codex_manhqn mỗi 10 vòng lặp qua danh sách API phụ
-      chỉ được chèn đúng 1 lần duy nhất (vòng 3 chèn sang1, vòng 6 chèn sang2, vòng 10 chèn manhqn).
-    """
     global ROTATION_STEP_INDEX, SECONDARY_PROVIDER_INDEX, MAIN_CYCLE_COUNT
 
     regular_secondaries: List[Tuple[str, Callable]] = [
@@ -1859,7 +2058,7 @@ def _generate_ai_reply(
             f"\n\n[DỮ LIỆU TRA CỨU MỚI NHẤT]:\n{search_context}"
         )
 
-    # 1. Nếu có hình ảnh: gọi trực tiếp 6 API Vision xoay vòng (1-shot, xem được cả ảnh thường & ảnh chữ)
+    # 1. Nếu có hình ảnh: gọi trực tiếp 6 API Vision xoay vòng (qua 10 Proxy Workers)
     if image_bytes:
         vision_reply = _call_rotated_vision_reply(
             bot, history, effective_system_prompt, image_bytes, deadline
@@ -1869,7 +2068,6 @@ def _generate_ai_reply(
             _append_history(chat_id, "assistant", final_reply)
             return final_reply
 
-        # Dự phòng: nếu cả 6 API Vision đều bận, thử OCR đọc chữ rồi đưa cho model Text
         ocr_text = _fallback_ocr_text(bot, image_bytes)
         if ocr_text:
             history[-1]["content"] = (
@@ -2050,6 +2248,7 @@ def chatbot(update: Update, context: CallbackContext):
 
     try:
         with chat_lock:
+            LOGGER.info(f"[CHATBOT_DEBUG] Xử lý tin gọi Thư từ {user.id} tại {chat.id}: {raw_text[:40]}")
             try:
                 context.bot.send_chat_action(chat.id, action="typing")
             except Exception:
@@ -2125,7 +2324,7 @@ CHATBOT_HANDLER = MessageHandler(
 dispatcher.add_handler(ADD_CHAT_HANDLER)
 dispatcher.add_handler(CHATBOTK_HANDLER)
 dispatcher.add_handler(RM_CHAT_HANDLER)
-dispatcher.add_handler(CHATBOT_HANDLER, group=20)
+dispatcher.add_handler(CHATBOT_HANDLER, group=1)
 
 __handlers__ = [
     ADD_CHAT_HANDLER,
