@@ -194,7 +194,12 @@ psycho = None
 aiohttpsession = None
 arq = None
 
-updater = tg.Updater(TOKEN, workers=WORKERS, use_context=True)
+updater = tg.Updater(
+    TOKEN,
+    workers=WORKERS,
+    use_context=True,
+    request_kwargs={"read_timeout": 15, "connect_timeout": 15},
+)
 dispatcher = updater.dispatcher
 
 LOGGER.info("[INFO]: Đang lấy thông tin khởi tạo của Bot...")
