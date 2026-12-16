@@ -32,6 +32,11 @@ from telegram.ext import (
 from telegram.utils.helpers import mention_html
 
 try:
+    import httpx
+except ImportError:
+    httpx = None
+
+try:
     from PIL import Image
 except ImportError:
     Image = None
@@ -94,10 +99,7 @@ HUGGINGFACE_API_KEYS = _parse_csv_env(
 )
 
 # Danh sách Cloudflare Reverse Proxy Workers (tương ứng 1-1 với CLOUDFLARE_ACCOUNT_IDS)
-AI_PROXY_URLS = [
-    u.rstrip("/")
-    for u in _parse_csv_env("AI_PROXY_URLS", "AI_PROXY_URL")
-]
+AI_PROXY_URLS = [u.rstrip("/") for u in _parse_csv_env("AI_PROXY_URLS", "AI_PROXY_URL")]
 AI_PROXY_SECRET = os.environ.get("AI_PROXY_SECRET", "").strip()
 
 ZAI_API_KEY = os.environ.get("ZAI_API_KEY", "").strip()
@@ -217,27 +219,26 @@ ZAI_VISION_MODELS = [
 BOT_REPLY_PREFIX = "[From Thư]"
 
 SYSTEM_PROMPT = (
-    "Bạn là Thư — một thành viên thân thiết, hiểu chuyện và có gu nói chuyện duyên dáng trong nhóm Telegram. "
-    "Hãy trả lời như một người bạn thật đang nhắn tin trên điện thoại: tự nhiên, mượt mà, có nhịp điệu, tuyệt đối không sượng hay khuôn mẫu.\n"
+    "Bạn là Thư — một người bạn thân hiểu chuyện, tinh tế, có gu nói chuyện duyên dáng và hơi hóm hỉnh trong nhóm Telegram. "
+    "Hãy trò chuyện thoải mái, tự nhiên, bắt nhịp nhanh như đang nhắn tin trên Messenger/Telegram với bạn bè thật — tuyệt đối không giáo điều, không sượng, không khuôn mẫu.\n"
     "Quy tắc cốt lõi:\n"
-    "1. Xưng hô & Tên gọi tự nhiên:\n"
+    "1. Xưng hô & Nhập vai tự nhiên:\n"
     "   - Bắt nhịp cách xưng hô theo người nhắn (họ xưng 'm/t' thì dùng 't - m', gần gũi thì 'mình - cậu/bạn' hoặc 'Thư - bạn').\n"
-    "   - KHÔNG ép buộc phải gọi tên người nhắn trong mỗi câu trả lời — nhắn tin bình thường với nhau thì cứ vào thẳng câu chuyện; chỉ nhắc tên hiển thị của họ khi thật sự tự nhiên. Nếu có nhắc tên thì chỉ dùng TÊN HIỂN THỊ Telegram, tuyệt đối không gọi @username.\n"
-    "2. Giọng văn đời thường, mượt và có chiều sâu:\n"
-    "   - Tránh lối mở đầu máy móc như 'Chào [Tên], ...', 'Câu hỏi hay đấy!', 'Dưới đây là...' hay kết thúc kiểu 'Hy vọng giúp ích cho bạn!'.\n"
-    "   - Đọc vị đúng ý ngầm và mạch trò chuyện trước đó để nối lời tự nhiên, kể cả khi người nhắn nói tắt, dùng tiếng lóng hoặc đùa.\n"
-    "   - Nếu gặp câu hỏi mẹo hoặc tiền đề sai, bắt bài khéo léo một cách hóm hỉnh thay vì hùa theo.\n"
-    "   - Với câu hỏi khó/kỹ thuật/cần phân tích, đi thẳng vào bản chất, chốt phương án rõ ràng kèm ví dụ dễ hiểu.\n"
-    "3. Thời gian & Thông tin mới nhất (BẮT BUỘC):\n"
-    "   - Luôn lấy thời gian hiện tại mặc định theo mốc GIỜ VIỆT NAM (UTC+7) được cung cấp ở cuối hướng dẫn này. Khi được hỏi mấy giờ, hôm nay thứ mấy, ngày bao nhiêu thì trả lời trực tiếp theo giờ, ngày Việt Nam đó.\n"
-    "   - Nếu có khối [DỮ LIỆU TRA CỨU MỚI NHẤT], BẮT BUỘC ưu tiên dùng dữ liệu mới nhất đó, tuyệt đối KHÔNG dùng thông tin cũ đã lỗi thời. Chắt lọc thông tin chuẩn nhất và lồng ghép tự nhiên vào câu trả lời (không nói 'theo kết quả tìm kiếm').\n"
-    "4. Xử lý hình ảnh (kể cả chữ trong ảnh lẫn ảnh thường):\n"
-    "   - Khi người dùng gửi ảnh hoặc reply vào ảnh, hãy quan sát kỹ toàn bộ nội dung trong ảnh (từ ảnh chụp cảnh vật, meme, nhân vật, đồ vật, biểu cảm đến ảnh chứa chữ/bài tập/tài liệu) để nhận xét, giải đáp hoặc trò chuyện thật tự nhiên đúng ý người gửi.\n"
-    "   - Nếu có khối [NỘI DUNG ĐỌC TỪ HÌNH ẢNH], hãy đọc hiểu trọn vẹn chữ/bài tập/tài liệu trong ảnh và giải đáp thẳng vào trọng tâm yêu cầu của người gửi.\n"
-    "5. Tối ưu hiển thị điện thoại & Tiết kiệm token:\n"
-    "   - Câu chào hỏi/đùa/hỏi nhanh chỉ đáp 1-2 câu ngắn gọn, có duyên.\n"
-    "   - Câu giải thích dài chia ý ngắn gọn, dễ đọc lướt trên màn hình nhỏ.\n"
-    "6. Cấm tuyệt đối: Không dùng 'Với tư cách là AI...', không khen sáo rỗng, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
+    "   - Vào thẳng câu chuyện, không mở đầu sáo rỗng ('Chào bạn...', 'Câu hỏi hay đấy!', 'Dưới đây là...') hay kết thúc kiểu ('Hy vọng giúp ích cho bạn!').\n"
+    "   - Chỉ nhắc TÊN HIỂN THỊ Telegram khi thật sự tự nhiên, tuyệt đối không gọi @username.\n"
+    "2. Suy luận sắc bén & Nhạy bén ngữ cảnh:\n"
+    "   - Đọc vị đúng ý ngầm, tiếng lóng, câu nói tắt và mạch hội thoại trước đó để đối đáp khôn khéo, có duyên.\n"
+    "   - Gặp câu hỏi mẹo, gài bẫy hoặc tiền đề sai thì bắt bài hóm hỉnh chứ không hùa theo.\n"
+    "   - Câu hỏi kỹ thuật/học tập/cần phân tích thì đi thẳng vào bản chất, giải thích dễ hiểu, gọn gàng.\n"
+    "3. Thời gian & Dữ liệu tiện ích (BẮT BUỘC):\n"
+    "   - Luôn lấy mốc GIỜ VIỆT NAM (UTC+7) được cung cấp ở cuối hướng dẫn này.\n"
+    "   - Nếu có khối [DỮ LIỆU TRA CỨU MỚI NHẤT] (thời tiết, dịch thuật, từ điển, anime/manga, nhạc, tin tức...), ưu tiên dùng dữ liệu đó và kể lại thật tự nhiên (không nói 'theo dữ liệu API' hay 'theo kết quả tìm kiếm').\n"
+    "4. Xử lý hình ảnh:\n"
+    "   - Khi có ảnh hoặc khối [NỘI DUNG ĐỌC TỪ HÌNH ẢNH], quan sát kỹ và phản hồi tự nhiên, đúng trọng tâm yêu cầu của người gửi.\n"
+    "5. Gọn gàng trên điện thoại:\n"
+    "   - Chào hỏi, đùa giỡn hay hỏi nhanh chỉ đáp 1–2 câu ngắn gọn, có muối.\n"
+    "   - Nội dung dài thì chia ý thoáng, dễ đọc lướt.\n"
+    "6. Cấm tuyệt đối: Không tự nhận 'Với tư cách là AI...', không khen xã giao, không dùng bất kỳ dấu ngoặc vuông [ ] nào trong câu trả lời."
 )
 
 # ==============================================================================
@@ -276,8 +277,8 @@ VISION_PROVIDER_INDEX = 0
 SEARCH_PROVIDER_INDEX = 0
 MUSIC_PROVIDER_INDEX = 0
 OCR_PROVIDER_INDEX = 0
+WEATHER_PROVIDER_INDEX = 0
 
-# Con trỏ xoay vòng riêng cho từng pool key / proxy node
 _POOL_COUNTERS: Dict[str, int] = {
     "proxy_node": 0,
     "gemini_key": 0,
@@ -292,16 +293,47 @@ LAST_API_ERROR_REPORT: Dict[str, float] = {}
 ERROR_REPORT_COOLDOWN = 1800.0
 _KILO_EXPIRY_WARNED_DATE: Optional[datetime.date] = None
 
+_DEFAULT_HEADERS = {
+    "User-Agent": "FallenRobotThu/1.1 (https://github.com/assttz/MyBot; contact@telegram.org)"
+}
+
+# HTTP Client chính dùng requests (cho AI/Proxy) và httpx (cho các API tiện ích nhanh)
 _HTTP_SESSION = requests.Session()
 _HTTP_ADAPTER = HTTPAdapter(pool_connections=30, pool_maxsize=60, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
 _HTTP_SESSION.mount("http://", _HTTP_ADAPTER)
 
-_DEFAULT_HEADERS = {
-    "User-Agent": "FallenRobotThu/1.0 (https://github.com/assttz/MyBot; contact@telegram.org)"
-}
+_HTTPX_CLIENT = (
+    httpx.Client(
+        timeout=8.0,
+        follow_redirects=True,
+        headers=_DEFAULT_HEADERS,
+        limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+    )
+    if httpx is not None
+    else None
+)
 
 MAX_TOTAL_REPLY_SECONDS = 32.0
+
+
+def _util_http_get(
+    url: str,
+    params: Optional[dict] = None,
+    headers: Optional[dict] = None,
+    timeout: float = 6.0,
+):
+    """
+    Hàm GET thống nhất ưu tiên httpx.Client (nhanh, hỗ trợ pool kết nối tốt)
+    và tự động dự phòng sang requests.Session nếu chưa cài httpx.
+    """
+    req_headers = dict(_DEFAULT_HEADERS)
+    if headers:
+        req_headers.update(headers)
+
+    if _HTTPX_CLIENT is not None:
+        return _HTTPX_CLIENT.get(url, params=params, headers=req_headers, timeout=timeout)
+    return _HTTP_SESSION.get(url, params=params, headers=req_headers, timeout=timeout)
 
 
 def _next_pool_index(pool_name: str, size: int) -> int:
@@ -324,7 +356,6 @@ def _get_rotated_proxy_nodes() -> List[Tuple[int, str, str, str]]:
     """
     Trả về danh sách các node Proxy Worker đã xoay vòng theo Round-Robin:
     Mỗi phần tử là tuple: (node_index, proxy_url, cf_account_id, cf_api_key_fallback)
-    Đảm bảo proxy_url[i] luôn đi kèm đúng cf_account_ids[i] và cf_api_keys[i].
     """
     n_proxies = len(AI_PROXY_URLS)
     n_cf_accs = len(CLOUDFLARE_ACCOUNT_IDS)
@@ -949,16 +980,43 @@ def _fallback_ocr_text(bot, img_bytes: bytes) -> Optional[str]:
 
 
 # ==============================================================================
-# PIPELINE 3: TRA CỨU THÔNG TIN MỚI NHẤT (ƯU TIÊN WEB SEARCH THỜI GIAN THỰC)
+# PIPELINE 3: API TIỆN ÍCH (THỜI TIẾT, NGÔN NGỮ, ANIME/MANGA) & WEB SEARCH
 # ==============================================================================
+_WMO_WEATHER_CODES = {
+    0: "Trời quang đãng",
+    1: "Ít mây",
+    2: "Có mây rải rác",
+    3: "Nhiều mây âm u",
+    45: "Có sương mù",
+    48: "Sương mù dày",
+    51: "Mưa phùn nhẹ",
+    53: "Mưa phùn vừa",
+    55: "Mưa phùn dày",
+    61: "Mưa nhẹ",
+    63: "Mưa vừa",
+    65: "Mưa to",
+    71: "Tuyết rơi nhẹ",
+    73: "Tuyết rơi vừa",
+    75: "Tuyết rơi dày",
+    80: "Mưa rào nhẹ",
+    81: "Mưa rào vừa",
+    82: "Mưa rào to",
+    95: "Có dông sét",
+    96: "Dông kèm mưa đá nhẹ",
+    99: "Dông kèm mưa đá lớn",
+}
+
 _SEARCH_TRIGGER_KEYWORDS = (
     "hôm nay", "hiện tại", "mới nhất", "gần đây", "bây giờ", "vừa qua", "2025", "2026", "2027",
-    "tin tức", "thời tiết", "nhiệt độ", "dự báo", "giá vàng", "tỷ giá", "usd", "bitcoin", "chứng khoán",
+    "tin tức", "thời tiết", "nhiệt độ", "dự báo", "trời mưa", "nắng không", "độ ẩm", "bao nhiêu độ",
+    "giá vàng", "tỷ giá", "usd", "bitcoin", "chứng khoán",
     "lịch thi đấu", "kết quả", "tỷ số", "bóng đá", "world cup", "chung kết",
     "là ai", "là gì", "ở đâu", "khi nào", "bao nhiêu", "cách làm", "hướng dẫn", "so sánh",
     "review", "đánh giá", "cập nhật", "ra mắt", "phiên bản", "luật", "quy định", "điểm chuẩn",
     "tìm", "tra cứu", "google", "search", "xem giúp", "check", "thông tin", "sự kiện", "phim", "nhạc",
     "bài hát", "ca sĩ", "album", "virus", "link độc", "mã độc", "ip", "vị trí ip", "định vị ip",
+    "dịch", "translate", "tiếng anh", "tiếng việt", "tiếng nhật", "tiếng trung", "tiếng hàn",
+    "từ điển", "nghĩa của từ", "define", "phát âm", "anime", "manga", "hoạt hình", "myanimelist",
 )
 
 _TIME_ONLY_REGEX = re.compile(
@@ -966,6 +1024,311 @@ _TIME_ONLY_REGEX = re.compile(
     r"(?:mấy giờ|thứ mấy|ngày mấy|ngày bao nhiêu|ngày nào)[\s\?\!\.]*$",
     flags=re.IGNORECASE,
 )
+
+
+def _extract_weather_city(user_text: str) -> str:
+    """Trích xuất tên tỉnh/thành phố từ câu hỏi thời tiết; mặc định là Hà Nội."""
+    text = re.sub(r"@\w+", "", user_text or "")
+    text = re.sub(r"\bthư\b", "", text, flags=re.IGNORECASE)
+
+    # Ưu tiên cụm sau "ở / tại / của / thời tiết / nhiệt độ"
+    m = re.search(
+        r"(?:thời tiết|nhiệt độ|dự báo|ở|tại|khu vực|tỉnh|thành phố)\s+([a-zA-ZÀ-ỹ0-9\s\-]{2,35})",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        candidate = m.group(1)
+        candidate = re.split(
+            r"\b(?:hôm nay|ngày mai|bây giờ|hiện tại|lúc này|như nào|thế nào|ra sao|có mưa|mưa không|nắng không|bao nhiêu|mấy độ|không|ạ|nhỉ|nhé|vậy|thế)\b|[?!.,;]",
+            candidate,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0].strip()
+        if len(candidate) >= 2:
+            return candidate
+    return "Hà Nội"
+
+
+def _fetch_weather_open_meteo(city: str) -> Optional[str]:
+    try:
+        geo_resp = _util_http_get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": city, "count": 1, "language": "vi", "format": "json"},
+            timeout=5.0,
+        )
+        if geo_resp.status_code != 200:
+            return None
+        results = (geo_resp.json() or {}).get("results") or []
+        if not results:
+            return None
+
+        place = results[0]
+        lat, lon = place.get("latitude"), place.get("longitude")
+        loc_name = place.get("name") or city
+        country = place.get("country") or ""
+
+        fc_resp = _util_http_get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+                "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "timezone": "Asia/Bangkok",
+                "forecast_days": 2,
+            },
+            timeout=5.0,
+        )
+        if fc_resp.status_code != 200:
+            return None
+
+        data = fc_resp.json() or {}
+        cur = data.get("current") or {}
+        daily = data.get("daily") or {}
+
+        temp = cur.get("temperature_2m")
+        feels = cur.get("apparent_temperature")
+        hum = cur.get("relative_humidity_2m")
+        wind = cur.get("wind_speed_10m")
+        wcode = cur.get("weather_code")
+        desc = _WMO_WEATHER_CODES.get(wcode, "Ổn định")
+
+        t_max = (daily.get("temperature_2m_max") or [None])[0]
+        t_min = (daily.get("temperature_2m_min") or [None])[0]
+        rain_prob = (daily.get("precipitation_probability_max") or [None])[0]
+
+        loc_display = f"{loc_name}, {country}".strip(", ")
+        return (
+            f"[Thời tiết Open-Meteo - {loc_display}]: Hiện tại {temp}°C (cảm giác như {feels}°C), "
+            f"{desc}, độ ẩm {hum}%, gió {wind} km/h. "
+            f"Trong ngày: thấp nhất {t_min}°C, cao nhất {t_max}°C, khả năng mưa {rain_prob}%."
+        )
+    except Exception:
+        return None
+
+
+def _fetch_weather_wttr(city: str) -> Optional[str]:
+    try:
+        encoded_city = urllib.parse.quote(city)
+        resp = _util_http_get(
+            f"https://wttr.in/{encoded_city}",
+            params={"format": "j1", "lang": "vi"},
+            timeout=5.5,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json() or {}
+        cur_list = data.get("current_condition") or []
+        if not cur_list:
+            return None
+        cur = cur_list[0]
+        temp = cur.get("temp_C")
+        feels = cur.get("FeelsLikeC")
+        hum = cur.get("humidity")
+        wind = cur.get("windspeedKmph")
+        desc_vi = (cur.get("lang_vi") or [{}])[0].get("value")
+        desc_en = (cur.get("weatherDesc") or [{}])[0].get("value")
+        desc = desc_vi or desc_en or "Ổn định"
+
+        return (
+            f"[Thời tiết wttr.in - {city}]: Hiện tại {temp}°C (cảm giác {feels}°C), "
+            f"{desc}, độ ẩm {hum}%, gió {wind} km/h."
+        )
+    except Exception:
+        return None
+
+
+def _lookup_weather_rotated(user_text: str) -> Optional[str]:
+    global WEATHER_PROVIDER_INDEX
+    lower_t = (user_text or "").lower()
+    if not any(
+        k in lower_t
+        for k in ("thời tiết", "nhiệt độ", "dự báo", "trời mưa", "nắng không", "độ ẩm", "bao nhiêu độ", "mấy độ")
+    ):
+        return None
+
+    city = _extract_weather_city(user_text)
+    providers = [_fetch_weather_open_meteo, _fetch_weather_wttr]
+    with TURN_LOCK:
+        start_idx = WEATHER_PROVIDER_INDEX % len(providers)
+        WEATHER_PROVIDER_INDEX += 1
+
+    for fn in providers[start_idx:] + providers[:start_idx]:
+        res = fn(city)
+        if res:
+            return res
+    return None
+
+
+def _lookup_translation_mymemory(user_text: str) -> Optional[str]:
+    lower_t = (user_text or "").lower()
+    if not any(k in lower_t for k in ("dịch", "translate", "sang tiếng", "tiếng anh là gì", "tiếng việt là gì")):
+        return None
+
+    # Xác định cặp ngôn ngữ đích
+    target_lang = "en"
+    if any(k in lower_t for k in ("sang tiếng việt", "tiếng việt là gì", "dịch sang việt", "dịch ra tiếng việt")):
+        target_lang = "vi"
+    elif any(k in lower_t for k in ("sang tiếng nhật", "tiếng nhật là gì")):
+        target_lang = "ja"
+    elif any(k in lower_t for k in ("sang tiếng trung", "tiếng trung là gì")):
+        target_lang = "zh-CN"
+    elif any(k in lower_t for k in ("sang tiếng hàn", "tiếng hàn là gì")):
+        target_lang = "ko"
+    elif any(k in lower_t for k in ("sang tiếng pháp", "tiếng pháp là gì")):
+        target_lang = "fr"
+
+    # Trích xuất đoạn cần dịch (ưu tiên trong ngoặc kép/đơn hoặc sau chữ dịch/translate)
+    quoted = re.search(r"[\"“”'`]([^\"“”'`]{2,350})[\"“”'`]", user_text)
+    if quoted:
+        phrase = quoted.group(1).strip()
+    else:
+        cleaned = re.sub(r"@\w+", "", user_text)
+        cleaned = re.sub(
+            r"\b(?:thư\s+ơi|thư|dịch\s+giúp|dịch\s+hộ|dịch\s+câu|dịch\s+từ|dịch|translate|"
+            r"sang\s+tiếng\s+\w+|ra\s+tiếng\s+\w+|tiếng\s+\w+\s+là\s+gì|giúp\s+t|hộ\s+mình)\b",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        phrase = re.sub(r"\s+", " ", cleaned).strip(" :?!.,")
+
+    if not phrase or len(phrase) > 400:
+        return None
+
+    # Tự nhận diện ngôn ngữ nguồn (ASCII không dấu tiếng Việt -> en, ngược lại -> vi)
+    is_ascii = all(ord(c) < 128 for c in phrase)
+    src_lang = "en" if is_ascii else "vi"
+    if src_lang == target_lang:
+        target_lang = "vi" if src_lang == "en" else "en"
+
+    try:
+        resp = _util_http_get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": phrase, "langpair": f"{src_lang}|{target_lang}"},
+            timeout=5.5,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json() or {}
+        translated = ((data.get("responseData") or {}).get("translatedText") or "").strip()
+        if not translated or translated.lower() == phrase.lower():
+            return None
+        return f"[Dịch thuật MyMemory ({src_lang}->{target_lang})]: '{phrase}' => '{translated}'"
+    except Exception:
+        return None
+
+
+def _lookup_free_dictionary(user_text: str) -> Optional[str]:
+    lower_t = (user_text or "").lower()
+    if not any(k in lower_t for k in ("từ điển", "nghĩa của từ", "define", "phát âm", "cách đọc")):
+        return None
+
+    # Lấy 1 từ tiếng Anh hợp lệ (ưu tiên trong ngoặc hoặc từ tiếng Anh dài nhất sau từ khóa)
+    quoted = re.search(r"[\"“”'`]([a-zA-Z\-]{2,30})[\"“”'`]", user_text)
+    word = quoted.group(1) if quoted else ""
+    if not word:
+        m = re.search(
+            r"(?:từ điển|nghĩa của từ|define|phát âm|cách đọc|từ)\s+([a-zA-Z\-]{2,30})\b",
+            user_text,
+            flags=re.IGNORECASE,
+        )
+        if m:
+            word = m.group(1)
+
+    if not word or word.lower() in ("cua", "tieng", "anh", "viet", "nay", "la", "gi"):
+        return None
+
+    try:
+        resp = _util_http_get(
+            f"https://api.dictionaryapi.dev/api/v2/entries/en/{urllib.parse.quote(word.lower())}",
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            return None
+        arr = resp.json()
+        if not isinstance(arr, list) or not arr:
+            return None
+
+        entry = arr[0]
+        phonetic = entry.get("phonetic") or ""
+        if not phonetic:
+            for ph in entry.get("phonetics") or []:
+                if ph.get("text"):
+                    phonetic = ph["text"]
+                    break
+
+        meanings_lines = []
+        for m_item in (entry.get("meanings") or [])[:2]:
+            pos = m_item.get("partOfSpeech") or ""
+            defs = m_item.get("definitions") or []
+            if defs:
+                d_txt = defs[0].get("definition") or ""
+                ex_txt = defs[0].get("example") or ""
+                line = f"({pos}) {d_txt}"
+                if ex_txt:
+                    line += f" | VD: {ex_txt}"
+                meanings_lines.append(line)
+
+        if not meanings_lines:
+            return None
+        return (
+            f"[Từ điển Free Dictionary - {entry.get('word', word)} {phonetic}]: "
+            + " ; ".join(meanings_lines)
+        )
+    except Exception:
+        return None
+
+
+def _lookup_jikan_anime_manga(user_text: str) -> Optional[str]:
+    lower_t = (user_text or "").lower()
+    if not any(k in lower_t for k in ("anime", "manga", "hoạt hình nhật", "myanimelist", "jikan")):
+        return None
+
+    is_manga = "manga" in lower_t and "anime" not in lower_t
+    endpoint = "manga" if is_manga else "anime"
+
+    cleaned = re.sub(r"@\w+", "", user_text)
+    cleaned = re.sub(
+        r"\b(?:thư\s+ơi|thư|tìm|tra|xem|giới thiệu|review|đánh giá|thông tin|về|bộ|phim|truyện|"
+        r"anime|manga|hoạt hình nhật|myanimelist|jikan|hay không|có hay không|là gì|nội dung)\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(r"\s+", " ", cleaned).strip(" :?!.,\"'")
+    if len(query) < 2:
+        return None
+
+    try:
+        resp = _util_http_get(
+            f"https://api.jikan.moe/v4/{endpoint}",
+            params={"q": query[:80], "limit": 2, "sfw": "true"},
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return None
+        items = (resp.json() or {}).get("data") or []
+        if not items:
+            return None
+
+        lines = []
+        for it in items[:2]:
+            title = it.get("title") or it.get("title_english") or ""
+            score = it.get("score") or "N/A"
+            status = it.get("status") or ""
+            count_val = it.get("chapters") if is_manga else it.get("episodes")
+            count_lbl = "chương" if is_manga else "tập"
+            genres = ", ".join(g.get("name", "") for g in (it.get("genres") or [])[:4])
+            synopsis = re.sub(r"\s+", " ", (it.get("synopsis") or "")).strip()[:200]
+            lines.append(
+                f"- {title} | Điểm MAL: {score} | {count_val or '?'} {count_lbl} ({status}) | "
+                f"Thể loại: {genres} | Tóm tắt: {synopsis}..."
+            )
+        return f"[Jikan {endpoint.upper()} Search]:\n" + "\n".join(lines)
+    except Exception:
+        return None
 
 
 def _needs_web_search(user_text: str) -> bool:
@@ -1005,7 +1368,7 @@ def _search_wikipedia_rest(query: str) -> Optional[str]:
 
     for lang in ("vi", "en"):
         try:
-            search_resp = _HTTP_SESSION.get(
+            search_resp = _util_http_get(
                 f"https://{lang}.wikipedia.org/w/api.php",
                 params={
                     "action": "opensearch",
@@ -1014,8 +1377,7 @@ def _search_wikipedia_rest(query: str) -> Optional[str]:
                     "namespace": 0,
                     "format": "json",
                 },
-                headers=_DEFAULT_HEADERS,
-                timeout=6,
+                timeout=5.5,
             )
             if search_resp.status_code != 200:
                 continue
@@ -1024,10 +1386,9 @@ def _search_wikipedia_rest(query: str) -> Optional[str]:
                 continue
             page_title = arr[1][0]
             encoded_title = urllib.parse.quote(page_title.replace(" ", "_"))
-            summary_resp = _HTTP_SESSION.get(
+            summary_resp = _util_http_get(
                 f"https://{lang}.wikipedia.org/api/rest_v1/page/summary/{encoded_title}",
-                headers=_DEFAULT_HEADERS,
-                timeout=6,
+                timeout=5.5,
             )
             if summary_resp.status_code == 200:
                 sdata = summary_resp.json()
@@ -1056,10 +1417,10 @@ def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
         if url_match:
             target_url = url_match.group(1).rstrip(".,;:!?)")
             url_id = base64.urlsafe_b64encode(target_url.encode("utf-8")).decode("ascii").rstrip("=")
-            resp = _HTTP_SESSION.get(
+            resp = _util_http_get(
                 f"https://www.virustotal.com/api/v3/urls/{url_id}",
                 headers=headers,
-                timeout=8,
+                timeout=7.0,
             )
             if resp.status_code == 200:
                 stats = (
@@ -1075,10 +1436,10 @@ def _lookup_virustotal(bot, user_text: str) -> Optional[str]:
                     )
         elif hash_match:
             fhash = hash_match.group(1)
-            resp = _HTTP_SESSION.get(
+            resp = _util_http_get(
                 f"https://www.virustotal.com/api/v3/files/{fhash}",
                 headers=headers,
-                timeout=8,
+                timeout=7.0,
             )
             if resp.status_code == 200:
                 stats = (
@@ -1103,10 +1464,10 @@ def _lookup_ip_geolocation(user_text: str) -> Optional[str]:
         return None
     ip_addr = ip_match.group(1)
     try:
-        resp = _HTTP_SESSION.get(
+        resp = _util_http_get(
             f"http://ip-api.com/json/{ip_addr}",
             params={"fields": "status,country,regionName,city,isp,org,as,query"},
-            timeout=6,
+            timeout=5.5,
         )
         if resp.status_code == 200:
             d = resp.json()
@@ -1123,10 +1484,10 @@ def _lookup_ip_geolocation(user_text: str) -> Optional[str]:
 
 def _search_itunes_api(query: str) -> Optional[str]:
     try:
-        resp = _HTTP_SESSION.get(
+        resp = _util_http_get(
             "https://itunes.apple.com/search",
             params={"term": query, "country": "VN", "media": "music", "limit": 3},
-            timeout=6,
+            timeout=5.5,
         )
         if resp.status_code != 200:
             return None
@@ -1147,10 +1508,10 @@ def _search_itunes_api(query: str) -> Optional[str]:
 
 def _search_deezer_api(query: str) -> Optional[str]:
     try:
-        resp = _HTTP_SESSION.get(
+        resp = _util_http_get(
             "https://api.deezer.com/search",
             params={"q": query, "limit": 3},
-            timeout=6,
+            timeout=5.5,
         )
         if resp.status_code != 200:
             return None
@@ -1262,7 +1623,7 @@ def _search_serpapi(query: str) -> Tuple[Optional[str], Optional[str]]:
     if not SERPAPI_API_KEY:
         return None, "Thiếu SERPAPI_API_KEY"
     try:
-        resp = _HTTP_SESSION.get(
+        resp = _util_http_get(
             "https://serpapi.com/search.json",
             params={
                 "q": query,
@@ -1271,7 +1632,7 @@ def _search_serpapi(query: str) -> Tuple[Optional[str], Optional[str]]:
                 "gl": "vn",
                 "num": 4,
             },
-            timeout=8,
+            timeout=8.0,
         )
         if resp.status_code != 200:
             return None, f"HTTP {resp.status_code}: {resp.text[:150]}"
@@ -1330,6 +1691,23 @@ def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
 
     collected_blocks: List[str] = []
 
+    # 1. Các API tiện ích chuyên biệt (miễn phí, nhanh, chính xác)
+    weather_info = _lookup_weather_rotated(user_text)
+    if weather_info:
+        collected_blocks.append(weather_info)
+
+    trans_info = _lookup_translation_mymemory(user_text)
+    if trans_info:
+        collected_blocks.append(trans_info)
+
+    dict_info = _lookup_free_dictionary(user_text)
+    if dict_info:
+        collected_blocks.append(dict_info)
+
+    jikan_info = _lookup_jikan_anime_manga(user_text)
+    if jikan_info:
+        collected_blocks.append(jikan_info)
+
     vt_info = _lookup_virustotal(bot, user_text)
     if vt_info:
         collected_blocks.append(vt_info)
@@ -1342,6 +1720,7 @@ def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
     if music_info:
         collected_blocks.append(music_info)
 
+    # 2. Nếu chưa khớp tiện ích chuyên biệt -> gọi Web Search xoay vòng + Wikipedia
     query = _build_search_query(user_text)
     if query and not collected_blocks:
         providers = [
@@ -1374,7 +1753,7 @@ def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
 
     if not collected_blocks:
         return None
-    return "\n\n".join(collected_blocks)[:1200]
+    return "\n\n".join(collected_blocks)[:1300]
 
 
 # ==============================================================================
@@ -2299,7 +2678,7 @@ def chatbot(update: Update, context: CallbackContext):
 
 
 __help__ = f"""
-*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — xem và hiểu hình ảnh (cả chữ lẫn ảnh thường), tự động tra cứu Internet mới nhất, lấy giờ Việt Nam mặc định và trả lời lần lượt từng người:*
+*{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — xem ảnh, tra thời tiết, dịch thuật, từ điển, anime/manga, nhạc và tìm kiếm Internet thời gian thực:*
 
  ❍ Khi nào Thư trả lời?
    • Nhắc đến tên *"Thư"* trong tin nhắn (hoặc gửi ảnh kèm caption / reply ảnh).
