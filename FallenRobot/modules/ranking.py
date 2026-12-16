@@ -35,21 +35,170 @@ from FallenRobot.modules.sql.approve_sql import is_approved
 ENABLE_RANK_CARD_IMAGE = False
 
 # ==============================================================================
-# CẤU HÌNH API KEYS RENDER / CHỈNH SỬA ẢNH TỪ BIẾN MÔI TRƯỜNG RENDER
+# CẤU HÌNH API KEYS RENDER / CHỈNH SỬA ẢNH & XOAY VÒNG 10 NODE CLOUDFLARE PROXY
 # ==============================================================================
-POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "").strip()
-CLOUDFLARE_API_KEY = os.environ.get("CLOUDFLARE_API_KEY", "").strip()
-CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-HUGGINGFACE_API_KEY = os.environ.get("HUGGINGFACE_API_KEY", "").strip()
+def _parse_csv_env(*env_names: str) -> List[str]:
+    items: List[str] = []
+    for name in env_names:
+        raw = os.environ.get(name, "").strip()
+        if raw:
+            for part in raw.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in items:
+                    items.append(cleaned)
+    return items
+
+
+POLLINATIONS_API_KEYS = _parse_csv_env("POLLINATIONS_API_KEYS", "POLLINATIONS_API_KEY")
+CLOUDFLARE_API_KEYS = _parse_csv_env("CLOUDFLARE_API_KEYS", "CLOUDFLARE_API_KEY")
+CLOUDFLARE_ACCOUNT_IDS = _parse_csv_env("CLOUDFLARE_ACCOUNT_IDS", "CLOUDFLARE_ACCOUNT_ID")
+HUGGINGFACE_API_KEYS = _parse_csv_env(
+    "HUGGINGFACE_API_KEYS", "HUGGINGFACE_API_KEY", "HF_TOKEN"
+)
+
+AI_PROXY_URLS = [u.rstrip("/") for u in _parse_csv_env("AI_PROXY_URLS", "AI_PROXY_URL")]
+AI_PROXY_SECRET = os.environ.get("AI_PROXY_SECRET", "").strip()
+
+# Giữ nguyên biến tương thích ngược cho các module khác import trực tiếp
+POLLINATIONS_API_KEY = POLLINATIONS_API_KEYS[0] if POLLINATIONS_API_KEYS else ""
+CLOUDFLARE_API_KEY = CLOUDFLARE_API_KEYS[0] if CLOUDFLARE_API_KEYS else ""
+CLOUDFLARE_ACCOUNT_ID = CLOUDFLARE_ACCOUNT_IDS[0] if CLOUDFLARE_ACCOUNT_IDS else ""
+HUGGINGFACE_API_KEY = HUGGINGFACE_API_KEYS[0] if HUGGINGFACE_API_KEYS else ""
 
 _IMG_API_LOCK = threading.Lock()
 _IMG_API_INDEX = 0
+_CF_NODE_INDEX = 0
+_POLLINATIONS_KEY_INDEX = 0
+_HF_KEY_INDEX = 0
 _IMG_ERR_REPORT_TS: Dict[str, float] = {}
 _IMG_ERR_COOLDOWN = 900.0
 
 _HTTP_SESSION = requests.Session()
-_HTTP_ADAPTER = HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=0)
+_HTTP_ADAPTER = HTTPAdapter(pool_connections=12, pool_maxsize=24, max_retries=0)
 _HTTP_SESSION.mount("https://", _HTTP_ADAPTER)
+
+
+def _get_rotated_cf_nodes() -> List[Tuple[int, str, str, str]]:
+    """
+    Trả về danh sách các node Cloudflare đã xoay vòng theo Round-Robin:
+    Mỗi phần tử gồm: (node_index, proxy_url, account_id, cf_api_key).
+    Đảm bảo proxy_url[i] luôn khớp đúng account_id[i] và cf_api_key[i].
+    """
+    global _CF_NODE_INDEX
+    n_proxies = len(AI_PROXY_URLS)
+    n_accs = len(CLOUDFLARE_ACCOUNT_IDS)
+    total = max(n_proxies, n_accs)
+    if total == 0:
+        return []
+
+    nodes: List[Tuple[int, str, str, str]] = []
+    for i in range(total):
+        p_url = AI_PROXY_URLS[i % n_proxies] if n_proxies > 0 else ""
+        acc_id = (
+            CLOUDFLARE_ACCOUNT_IDS[i]
+            if i < n_accs
+            else (CLOUDFLARE_ACCOUNT_IDS[i % n_accs] if n_accs > 0 else "")
+        )
+        cf_key = (
+            CLOUDFLARE_API_KEYS[i]
+            if i < len(CLOUDFLARE_API_KEYS)
+            else (CLOUDFLARE_API_KEYS[i % len(CLOUDFLARE_API_KEYS)] if CLOUDFLARE_API_KEYS else "")
+        )
+        nodes.append((i + 1, p_url, acc_id, cf_key))
+
+    with _IMG_API_LOCK:
+        start_idx = _CF_NODE_INDEX % len(nodes)
+        _CF_NODE_INDEX += 1
+
+    return nodes[start_idx:] + nodes[:start_idx]
+
+
+def call_cloudflare_image_rotated(
+    prompt_desc: str,
+    http_session: Optional[requests.Session] = None,
+    timeout: int = 16,
+    max_nodes_try: int = 3,
+    raw_jpg_bytes: Optional[bytes] = None,
+) -> Tuple[Optional[bytes], Optional[str]]:
+    """
+    Hàm dùng chung cho cả ranking.py và notes.py (/qnote):
+    Gọi Cloudflare Workers AI xoay vòng qua tối đa `max_nodes_try` node trong 10 Proxy Workers.
+    - Nếu truyền `raw_jpg_bytes`: gọi img2img (`@cf/runwayml/stable-diffusion-v1-5-img2img`).
+    - Nếu không truyền `raw_jpg_bytes`: gọi text2img (`@cf/black-forest-labs/flux-1-schnell` / SDXL-Lightning).
+    """
+    nodes = _get_rotated_cf_nodes()
+    if not nodes:
+        return None, "Thiếu CLOUDFLARE_ACCOUNT_IDS hoặc AI_PROXY_URLS"
+
+    sess = http_session or _HTTP_SESSION
+    last_err = ""
+
+    for node_idx, p_url, acc_id, cf_key in nodes[:max_nodes_try]:
+        if not acc_id:
+            continue
+        auth_token = cf_key or ("proxy_managed" if p_url else "")
+        if not auth_token:
+            continue
+
+        base_url = f"{p_url}/cloudflare" if p_url else "https://api.cloudflare.com/client/v4"
+        headers = {
+            "Authorization": f"Bearer {auth_token}",
+            "Content-Type": "application/json",
+        }
+        if p_url and AI_PROXY_SECRET:
+            headers["x-proxy-secret"] = AI_PROXY_SECRET
+
+        if raw_jpg_bytes is not None:
+            b64_img = base64.b64encode(raw_jpg_bytes).decode("ascii")
+            model_attempts = [
+                (
+                    "@cf/runwayml/stable-diffusion-v1-5-img2img",
+                    {
+                        "prompt": prompt_desc,
+                        "image_b64": b64_img,
+                        "strength": 0.15,
+                        "num_steps": 12,
+                    },
+                )
+            ]
+        else:
+            model_attempts = [
+                ("@cf/black-forest-labs/flux-1-schnell", {"prompt": prompt_desc}),
+                ("@cf/bytedance/stable-diffusion-xl-lightning", {"prompt": prompt_desc}),
+            ]
+
+        for model_id, payload in model_attempts:
+            try:
+                url = f"{base_url}/accounts/{acc_id}/ai/run/{model_id}"
+                resp = sess.post(
+                    url,
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout,
+                )
+                if resp.status_code != 200 or not resp.content:
+                    last_err = (
+                        f"Node #{node_idx} ({model_id}) -> HTTP {resp.status_code}: {resp.text[:140]}"
+                    )
+                    continue
+
+                if "image" not in resp.headers.get("Content-Type", ""):
+                    try:
+                        b64_res = (resp.json().get("result") or {}).get("image")
+                        if b64_res:
+                            return base64.b64decode(b64_res), None
+                    except Exception:
+                        pass
+                    last_err = (
+                        f"Node #{node_idx} ({model_id}) -> Phản hồi không chứa dữ liệu ảnh"
+                    )
+                    continue
+
+                return resp.content, None
+            except Exception as exc:
+                last_err = f"Node #{node_idx} ({model_id}) -> {exc}"
+
+    return None, last_err
 
 
 # ==============================================================================
@@ -313,7 +462,7 @@ def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
         f"⚠️ <b>CẢNH BÁO LỖI API KEY — MODULE ĐẠI ĐẠO (TU TIÊN)</b>\n\n"
         f"• <b>Nhà cung cấp:</b> {html.escape(provider_name)}\n"
         f"• <b>Chi tiết lỗi:</b> <code>{safe_detail}</code>\n"
-        f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang API render ảnh khác hoặc dùng bộ vẽ dự phòng."
+        f"• <b>Xử lý:</b> Bot đã tự động xoay vòng sang node/API render ảnh khác hoặc dùng bộ vẽ dự phòng."
     )
     try:
         bot.send_message(
@@ -382,7 +531,7 @@ def flush_xp_buffer_to_db():
                     rank_row = (
                         SESSION.query(GroupUserRank)
                         .filter(
-                            GroupUserRank.chat_id == chat_id_str,
+                            GroupUserRank.chat_id == str(chat_id_str),
                             GroupUserRank.user_id == user_id,
                         )
                         .first()
@@ -1243,11 +1392,16 @@ def _draw_infinity_symbol(
 def _try_api_refine_rank_card(
     bot, raw_jpg_bytes: bytes, prompt_desc: str
 ) -> Optional[bytes]:
-    global _IMG_API_INDEX
+    global _IMG_API_INDEX, _POLLINATIONS_KEY_INDEX, _HF_KEY_INDEX
 
     def _call_pollinations() -> Tuple[Optional[bytes], Optional[str]]:
-        if not POLLINATIONS_API_KEY:
+        global _POLLINATIONS_KEY_INDEX
+        if not POLLINATIONS_API_KEYS:
             return None, "Thiếu POLLINATIONS_API_KEY"
+        with _IMG_API_LOCK:
+            k_idx = _POLLINATIONS_KEY_INDEX % len(POLLINATIONS_API_KEYS)
+            _POLLINATIONS_KEY_INDEX += 1
+        p_key = POLLINATIONS_API_KEYS[k_idx]
         try:
             encoded_prompt = urllib.parse.quote(prompt_desc)
             url = (
@@ -1256,7 +1410,7 @@ def _try_api_refine_rank_card(
             )
             resp = _HTTP_SESSION.get(
                 url,
-                headers={"Authorization": f"Bearer {POLLINATIONS_API_KEY}"},
+                headers={"Authorization": f"Bearer {p_key}"},
                 timeout=15,
             )
             if resp.status_code != 200 or not resp.content:
@@ -1268,43 +1422,28 @@ def _try_api_refine_rank_card(
             return None, str(exc)
 
     def _call_cloudflare_img() -> Tuple[Optional[bytes], Optional[str]]:
-        if not CLOUDFLARE_API_KEY or not CLOUDFLARE_ACCOUNT_ID:
-            return None, "Thiếu CLOUDFLARE_API_KEY hoặc CLOUDFLARE_ACCOUNT_ID"
-        try:
-            url = (
-                f"https://api.cloudflare.com/client/v4/accounts/"
-                f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img"
-            )
-            b64_img = base64.b64encode(raw_jpg_bytes).decode("ascii")
-            resp = _HTTP_SESSION.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {CLOUDFLARE_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "prompt": prompt_desc,
-                    "image_b64": b64_img,
-                    "strength": 0.15,
-                    "num_steps": 12,
-                },
-                timeout=18,
-            )
-            if resp.status_code != 200 or not resp.content:
-                return None, f"HTTP {resp.status_code}: {resp.text[:140]}"
-            return resp.content, None
-        except Exception as exc:
-            return None, str(exc)
+        return call_cloudflare_image_rotated(
+            prompt_desc=prompt_desc,
+            http_session=_HTTP_SESSION,
+            timeout=18,
+            max_nodes_try=3,
+            raw_jpg_bytes=raw_jpg_bytes,
+        )
 
     def _call_huggingface_img() -> Tuple[Optional[bytes], Optional[str]]:
-        if not HUGGINGFACE_API_KEY:
+        global _HF_KEY_INDEX
+        if not HUGGINGFACE_API_KEYS:
             return None, "Thiếu HUGGINGFACE_API_KEY"
+        with _IMG_API_LOCK:
+            k_idx = _HF_KEY_INDEX % len(HUGGINGFACE_API_KEYS)
+            _HF_KEY_INDEX += 1
+        hf_key = HUGGINGFACE_API_KEYS[k_idx]
         try:
             url = "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-refiner-1.0"
             resp = _HTTP_SESSION.post(
                 url,
                 headers={
-                    "Authorization": f"Bearer {HUGGINGFACE_API_KEY}",
+                    "Authorization": f"Bearer {hf_key}",
                     "Content-Type": "image/jpeg",
                 },
                 data=raw_jpg_bytes,
@@ -1320,7 +1459,7 @@ def _try_api_refine_rank_card(
 
     providers = [
         ("Pollinations AI", _call_pollinations),
-        ("Cloudflare Image AI", _call_cloudflare_img),
+        ("Cloudflare Image AI (10-Node Proxy)", _call_cloudflare_img),
         ("HuggingFace Image API", _call_huggingface_img),
     ]
 
