@@ -225,7 +225,7 @@ def _sanitize_display_name(raw_name: str) -> str:
 
 
 def _wrap_text_lines(
-    draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int, max_lines: int = 9
+    draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_width: int, max_lines: int = 7
 ) -> List[str]:
     """Ngắt dòng văn bản tiếng Việt thông minh theo chiều rộng khung."""
     lines: List[str] = []
@@ -283,10 +283,8 @@ def render_quote_sticker_webp(
     avatar_bytes: Optional[bytes] = None,
 ) -> BytesIO:
     """
-    Render Sticker Telegram đạt chuẩn kỹ thuật chính thức:
-    - Chiều rộng canvas luôn là 512px, chiều cao <= 512px (Telegram nhận diện là Static Sticker,
-      không phóng to gây vỡ nét, cho phép lưu vào mục Yêu thích / gói sticker).
-    - Vẽ ở độ phân giải 2x (1024px) rồi thu nhỏ bằng LANCZOS để khử răng cưa bo góc và chữ.
+    Render Sticker Telegram chuẩn 512px với kích cỡ chữ & bong bóng to rõ (~85-90% tin nhắn gốc).
+    - Vẽ ở độ phân giải 2x (1024px) rồi thu nhỏ bằng LANCZOS để giữ độ sắc nét tối đa.
     - Nền ngoài trong suốt hoàn toàn, dung lượng tối ưu < 512KB.
     """
     TARGET_W = 512
@@ -294,32 +292,33 @@ def render_quote_sticker_webp(
     W = TARGET_W * SCALE
 
     clean_name = _sanitize_display_name(sender_name)
-    if len(clean_name) > 26:
-        clean_name = clean_name[:25] + "…"
+    if len(clean_name) > 19:
+        clean_name = clean_name[:18] + "…"
 
     clean_quote = _normalize_vn_text(quote_text) or "[Tin nhắn đính kèm]"
-    if len(clean_quote) > 300:
-        clean_quote = clean_quote[:297].rstrip() + "…"
+    if len(clean_quote) > 220:
+        clean_quote = clean_quote[:217].rstrip() + "…"
 
-    font_name = _load_font(22 * SCALE, bold=True)
-    font_text = _load_font(22 * SCALE, bold=False)
-    font_time = _load_font(15 * SCALE, bold=False)
+    # Cỡ chữ 42px và avatar 104px để sticker hiển thị to rõ
+    font_name = _load_font(42 * SCALE, bold=True)
+    font_text = _load_font(42 * SCALE, bold=False)
+    font_time = _load_font(26 * SCALE, bold=False)
 
     dummy_img = Image.new("RGBA", (W, 512 * SCALE), (0, 0, 0, 0))
     dummy_draw = ImageDraw.Draw(dummy_img)
 
-    av_size = 56 * SCALE
+    av_size = 104 * SCALE
     av_x = 6 * SCALE
-    gap_av_bubble = 10 * SCALE
+    gap_av_bubble = 16 * SCALE
     bubble_x1 = av_x + av_size + gap_av_bubble
     max_bubble_x2 = W - (6 * SCALE)
-    pad_left = 18 * SCALE
-    pad_right = 18 * SCALE
-    pad_top = 12 * SCALE
-    pad_bottom = 13 * SCALE
+    pad_left = 28 * SCALE
+    pad_right = 28 * SCALE
+    pad_top = 20 * SCALE
+    pad_bottom = 22 * SCALE
     max_inner_w = (max_bubble_x2 - bubble_x1) - (pad_left + pad_right)
 
-    wrapped_lines = _wrap_text_lines(dummy_draw, clean_quote, font_text, max_inner_w, max_lines=9)
+    wrapped_lines = _wrap_text_lines(dummy_draw, clean_quote, font_text, max_inner_w, max_lines=7)
     if not wrapped_lines:
         wrapped_lines = [clean_quote]
 
@@ -329,27 +328,27 @@ def render_quote_sticker_webp(
     max_line_w = max(line_widths) if line_widths else 0.0
     last_line_w = line_widths[-1] if line_widths else 0.0
 
-    same_line_time_gap = 14 * SCALE
+    same_line_time_gap = 22 * SCALE
     can_fit_time_same_line = (last_line_w + same_line_time_gap + time_w) <= max_inner_w
 
     needed_inner_w = max(
-        name_w + (8 * SCALE),
+        name_w + (12 * SCALE),
         max_line_w,
-        (last_line_w + same_line_time_gap + time_w) if can_fit_time_same_line else (time_w + 10 * SCALE),
+        (last_line_w + same_line_time_gap + time_w) if can_fit_time_same_line else (time_w + 16 * SCALE),
     )
     bubble_w = int(
-        min(max_bubble_x2 - bubble_x1, max(165 * SCALE, needed_inner_w + pad_left + pad_right))
+        min(max_bubble_x2 - bubble_x1, max(270 * SCALE, needed_inner_w + pad_left + pad_right))
     )
     bubble_x2 = bubble_x1 + bubble_w
 
-    line_height = 28 * SCALE
-    name_block_h = 28 * SCALE
-    extra_time_h = 0 if can_fit_time_same_line else (18 * SCALE)
+    line_height = 52 * SCALE
+    name_block_h = 54 * SCALE
+    extra_time_h = 0 if can_fit_time_same_line else (32 * SCALE)
     bubble_h = max(
-        72 * SCALE,
+        128 * SCALE,
         pad_top + name_block_h + len(wrapped_lines) * line_height + extra_time_h + pad_bottom,
     )
-    H = min(512 * SCALE, bubble_h + (12 * SCALE))
+    H = min(512 * SCALE, bubble_h + (16 * SCALE))
 
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
@@ -371,11 +370,11 @@ def render_quote_sticker_webp(
         avatar_img = Image.new("RGBA", (av_size, av_size), (bg_col[0], bg_col[1], bg_col[2], 235))
         av_draw = ImageDraw.Draw(avatar_img)
         initial = clean_name[0].upper()
-        f_init = _load_font(26 * SCALE, bold=True)
+        f_init = _load_font(48 * SCALE, bold=True)
         bbox = av_draw.textbbox((0, 0), initial, font=f_init)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         av_draw.text(
-            ((av_size - tw) // 2, (av_size - th) // 2 - (3 * SCALE)),
+            ((av_size - tw) // 2, (av_size - th) // 2 - (5 * SCALE)),
             initial,
             fill=(255, 255, 255, 255),
             font=f_init,
@@ -399,14 +398,14 @@ def render_quote_sticker_webp(
         bubble_fill = Image.new("RGBA", (bw, bh), bubble_color)
 
     bubble_mask = Image.new("L", (bw, bh), 0)
-    ImageDraw.Draw(bubble_mask).rounded_rectangle([0, 0, bw, bh], radius=22 * SCALE, fill=255)
+    ImageDraw.Draw(bubble_mask).rounded_rectangle([0, 0, bw, bh], radius=34 * SCALE, fill=255)
     canvas.paste(bubble_fill, (bubble_x1, bubble_y1), bubble_mask)
 
     draw = ImageDraw.Draw(canvas)
     tail_pts = [
-        (bubble_x1 + (2 * SCALE), bubble_y2 - (16 * SCALE)),
-        (bubble_x1 - (6 * SCALE), bubble_y2 - (2 * SCALE)),
-        (bubble_x1 + (14 * SCALE), bubble_y2),
+        (bubble_x1 + (2 * SCALE), bubble_y2 - (26 * SCALE)),
+        (bubble_x1 - (11 * SCALE), bubble_y2 - (2 * SCALE)),
+        (bubble_x1 + (24 * SCALE), bubble_y2),
     ]
     draw.polygon(tail_pts, fill=bubble_color)
 
@@ -419,13 +418,13 @@ def render_quote_sticker_webp(
     cur_y += name_block_h
 
     for line in wrapped_lines:
-        if cur_y + line_height > bubble_y2 - (6 * SCALE):
+        if cur_y + line_height > bubble_y2 - (10 * SCALE):
             break
         draw.text((text_x, cur_y), line, font=font_text, fill=(248, 250, 252, 255))
         cur_y += line_height
 
     time_x = bubble_x2 - pad_right - time_w
-    time_y = bubble_y2 - pad_bottom - (14 * SCALE)
+    time_y = bubble_y2 - pad_bottom - (24 * SCALE)
     draw.text((time_x, time_y), msg_time_str, font=font_time, fill=(148, 163, 184, 235))
 
     target_h = max(1, min(512, round(H / SCALE)))
