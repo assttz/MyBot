@@ -1548,8 +1548,9 @@ def _download_stream_to_bytesio(
                 try:
                     with Image.open(buf) as im:
                         rgb_im = im.convert("RGB")
+                        rgb_im.thumbnail((2048, 2048), Image.LANCZOS)
                         jpg_buf = BytesIO()
-                        rgb_im.save(jpg_buf, format="JPEG", quality=92)
+                        rgb_im.save(jpg_buf, format="JPEG", quality=88, optimize=True)
                         jpg_buf.name = filename
                         jpg_buf.seek(0)
                         buf.close()
@@ -1672,18 +1673,36 @@ def _send_resolved_media(
                     bio.close()
             return False
 
-        # Với album >= 2 ảnh (đặc biệt TikTok/Douyin slideshow): tải từng ảnh về JPEG chuẩn rồi gửi MediaGroup
-        stream_bufs: List[BytesIO] = []
+        # Với album >= 2 ảnh (X, TikTok/Douyin slideshow...): tải song song về JPEG chuẩn rồi gửi MediaGroup
+        target_urls = urls[:10]
+        downloaded_map: Dict[int, BytesIO] = {}
+        with ThreadPoolExecutor(max_workers=min(4, len(target_urls))) as pool:
+            fut_to_idx = {
+                pool.submit(
+                    _download_stream_to_bytesio,
+                    p_url,
+                    f"photo_{idx}.jpg",
+                    referer,
+                    True,
+                ): idx
+                for idx, p_url in enumerate(target_urls)
+            }
+            for fut in as_completed(fut_to_idx):
+                idx = fut_to_idx[fut]
+                try:
+                    b = fut.result()
+                    if b:
+                        downloaded_map[idx] = b
+                except Exception:
+                    continue
+
+        stream_bufs: List[BytesIO] = [
+            downloaded_map[i] for i in sorted(downloaded_map.keys())
+        ]
         try:
             stream_group = []
-            for idx, p_url in enumerate(urls[:10]):
-                b = _download_stream_to_bytesio(
-                    p_url, f"photo_{idx}.jpg", referer=referer, convert_to_jpeg=True
-                )
-                if not b:
-                    continue
-                stream_bufs.append(b)
-                if len(stream_group) == 0:
+            for idx, b in enumerate(stream_bufs):
+                if idx == 0:
                     stream_group.append(
                         InputMediaPhoto(media=b, caption=caption_html, parse_mode=ParseMode.HTML)
                     )
@@ -1702,15 +1721,52 @@ def _send_resolved_media(
                 )
                 return True
             elif len(stream_group) >= 2:
-                bot.send_media_group(
-                    chat_id=chat_id,
-                    media=stream_group,
-                    reply_to_message_id=reply_to_id,
-                    skip_cleanup=True,
-                )
-                return True
-        except Exception as exc:
-            LOGGER.warning(f"[SocialDL] Gửi album ảnh stream thất bại: {exc}")
+                try:
+                    bot.send_media_group(
+                        chat_id=chat_id,
+                        media=stream_group,
+                        reply_to_message_id=reply_to_id,
+                        timeout=60,
+                    )
+                    return True
+                except Exception as exc:
+                    LOGGER.warning(f"[SocialDL] Gửi album ảnh stream thất bại ({exc}), thử dự phòng...")
+                    # Dự phòng 1: gửi trực tiếp bằng URL (phù hợp với X/Twitter)
+                    if not referer:
+                        try:
+                            url_group = [
+                                InputMediaPhoto(media=u, caption=caption_html, parse_mode=ParseMode.HTML)
+                                if i == 0
+                                else InputMediaPhoto(media=u)
+                                for i, u in enumerate(target_urls)
+                            ]
+                            bot.send_media_group(
+                                chat_id=chat_id,
+                                media=url_group,
+                                reply_to_message_id=reply_to_id,
+                                timeout=60,
+                            )
+                            return True
+                        except Exception as url_exc:
+                            LOGGER.warning(f"[SocialDL] Gửi album ảnh bằng URL thất bại: {url_exc}")
+
+                    # Dự phòng 2: gửi lẻ từng ảnh
+                    sent_any = False
+                    for idx, b in enumerate(stream_bufs):
+                        try:
+                            b.seek(0)
+                            bot.send_photo(
+                                chat_id=chat_id,
+                                photo=b,
+                                caption=caption_html if idx == 0 else None,
+                                parse_mode=ParseMode.HTML if idx == 0 else None,
+                                reply_to_message_id=reply_to_id if idx == 0 else None,
+                                skip_cleanup=True,
+                            )
+                            sent_any = True
+                        except Exception:
+                            continue
+                    return sent_any
         finally:
             for b in stream_bufs:
                 try:
