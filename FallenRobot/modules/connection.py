@@ -3,12 +3,19 @@ import re
 import threading
 import time
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
+from telegram import Bot, Chat, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, Update
 from telegram.error import BadRequest, Unauthorized
-from telegram.ext import CallbackContext, CallbackQueryHandler, CommandHandler
+from telegram.ext import (
+    CallbackContext,
+    CallbackQueryHandler,
+    CommandHandler,
+    DispatcherHandlerStop,
+    Filters,
+    MessageHandler,
+)
 
 import FallenRobot.modules.sql.connection_sql as sql
-from FallenRobot import DEV_USERS, DRAGONS, LOGGER, OWNER_ID, dispatcher, updater
+from FallenRobot import BOT_USERNAME, DEV_USERS, DRAGONS, LOGGER, OWNER_ID, dispatcher, updater
 from FallenRobot.modules.helper_funcs import chat_status
 from FallenRobot.modules.helper_funcs.alternate import send_message, typing_action
 
@@ -20,6 +27,80 @@ CONN_APPROVAL_TIMEOUT_SECONDS = 300  # 5 phút
 _PENDING_CONN_LOCK = threading.Lock()
 # {chat_id_int: {"requester_id": int, "chat_title": str, "owner_msg_id": int, "created_at": float}}
 PENDING_CONN_REQUESTS = {}
+
+
+def _is_group_chat(chat: Chat) -> bool:
+    return bool(chat and chat.type in (Chat.GROUP, Chat.SUPERGROUP))
+
+
+def _is_allowed_unapproved_command(message, bot_username: str) -> bool:
+    """Chỉ cho phép lệnh /connect và /allowconnect đi qua khi nhóm chưa được duyệt."""
+    text = (message.text or "").strip()
+    if not text.startswith("/"):
+        return False
+    cmd_token = text.split()[0].lower()
+    if "@" in cmd_token:
+        cmd_name, target_bot = cmd_token.split("@", 1)
+        if bot_username and target_bot != bot_username.lstrip("@").lower():
+            return False
+    else:
+        cmd_name = cmd_token
+    return cmd_name in ("/connect", "/allowconnect")
+
+
+def _block_unapproved_group_messages(update: Update, context: CallbackContext):
+    """
+    Chặn toàn bộ tính năng của bot trong nhóm chưa /connect và chưa được Owner phê duyệt.
+    Phải chạy đồng bộ (không run_async) ở group=-100 để DispatcherHandlerStop chặn mọi module khác.
+    """
+    chat = update.effective_chat
+    message = update.effective_message
+    if not _is_group_chat(chat) or not message:
+        return
+
+    if sql.is_chat_connection_approved(chat.id):
+        return
+
+    # Nếu bot vừa được thêm vào nhóm -> nhắc người dùng gõ /connect rồi chặn các module khác (kể cả welcome)
+    if message.new_chat_members:
+        bot_id = context.bot.id
+        if any(m.id == bot_id for m in message.new_chat_members):
+            try:
+                send_message(
+                    message,
+                    "🔒 Nhóm này chưa được kết nối với bot.\n"
+                    "Quản trị viên hoặc Chủ nhóm vui lòng gõ `/connect` để kích hoạt bot!",
+                    parse_mode=ParseMode.MARKDOWN,
+                )
+            except Exception:
+                pass
+            raise DispatcherHandlerStop
+
+    bot_uname = (BOT_USERNAME or context.bot.username or "").lstrip("@").lower()
+    if _is_allowed_unapproved_command(message, bot_uname):
+        return
+
+    raise DispatcherHandlerStop
+
+
+def _block_unapproved_group_callbacks(update: Update, context: CallbackContext):
+    """Chặn toàn bộ nút bấm (CallbackQuery) trong nhóm chưa được kết nối/phê duyệt."""
+    chat = update.effective_chat
+    query = update.callback_query
+    if not _is_group_chat(chat) or not query:
+        return
+
+    if sql.is_chat_connection_approved(chat.id):
+        return
+
+    try:
+        query.answer(
+            "🔒 Nhóm chưa kết nối bot! Admin/Owner nhóm cần gõ /connect trước.",
+            show_alert=True,
+        )
+    except Exception:
+        pass
+    raise DispatcherHandlerStop
 
 
 def _auto_reject_and_leave_job(context: CallbackContext):
@@ -167,11 +248,19 @@ def _complete_user_connection(
     return ok
 
 
-@user_admin
 @typing_action
 def allow_connections(update, context) -> str:
     chat = update.effective_chat
+    user = update.effective_user
     args = context.args
+
+    # Chỉ Owner bot mới có quyền dùng lệnh /allowconnect
+    if not user or user.id != BOT_OWNER_APPROVER_ID:
+        send_message(
+            update.effective_message,
+            "⛔ Chỉ chủ sở hữu bot mới có quyền sử dụng lệnh này!",
+        )
+        return
 
     if chat.type != chat.PRIVATE:
         if len(args) >= 1:
@@ -267,7 +356,11 @@ def connect_chat(update, context):
             ismember = getstatusadmin.status in ("member",)
             isallow = sql.allow_connect_to_chat(connect_chat_id)
 
-            if (isadmin) or (isallow and ismember) or (user.id in DRAGONS):
+            if (isadmin) or (isallow and ismember) or (user.id in DRAGONS) or (user.id == BOT_OWNER_APPROVER_ID):
+                # Nếu chính Owner bot connect -> tự động duyệt luôn
+                if user.id == BOT_OWNER_APPROVER_ID and not sql.is_chat_connection_approved(connect_chat_id):
+                    sql.set_chat_connection_approved(connect_chat_id, True)
+
                 # Nếu nhóm chưa được Owner phê duyệt kết nối -> gửi yêu cầu duyệt
                 if not sql.is_chat_connection_approved(connect_chat_id):
                     _request_owner_approval(
@@ -366,14 +459,28 @@ def connect_chat(update, context):
             )
 
     else:
-        getstatusadmin = context.bot.get_chat_member(
-            chat.id, update.effective_message.from_user.id
+        # Hỗ trợ cả Admin/Owner nhóm bình thường lẫn Admin/Owner nhóm ẩn danh
+        is_anon_admin = bool(
+            update.effective_message.sender_chat
+            and update.effective_message.sender_chat.id == chat.id
         )
-        isadmin = getstatusadmin.status in ("administrator", "creator")
-        ismember = getstatusadmin.status in ("member",)
+        if is_anon_admin:
+            isadmin = True
+            ismember = False
+        else:
+            getstatusadmin = context.bot.get_chat_member(
+                chat.id, update.effective_message.from_user.id
+            )
+            isadmin = getstatusadmin.status in ("administrator", "creator")
+            ismember = getstatusadmin.status in ("member",)
+
         isallow = sql.allow_connect_to_chat(chat.id)
-        if (isadmin) or (isallow and ismember) or (user.id in DRAGONS):
+        if (isadmin) or (isallow and ismember) or (user.id in DRAGONS) or (user.id == BOT_OWNER_APPROVER_ID):
             chat_name = chat.title or dispatcher.bot.getChat(chat.id).title
+
+            # Nếu chính Owner bot connect -> tự động duyệt luôn
+            if user.id == BOT_OWNER_APPROVER_ID and not sql.is_chat_connection_approved(chat.id):
+                sql.set_chat_connection_approved(chat.id, True)
 
             # Nếu nhóm chưa được Owner phê duyệt kết nối -> gửi yêu cầu duyệt
             if not sql.is_chat_connection_approved(chat.id):
@@ -398,22 +505,23 @@ def connect_chat(update, context):
                     "Đã kết nối thành công với *{}*.".format(chat_name),
                     parse_mode=ParseMode.MARKDOWN,
                 )
-                try:
-                    context.bot.send_message(
-                        update.effective_message.from_user.id,
-                        "Bạn đã kết nối với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
-                            chat_name
-                        ),
-                        parse_mode="markdown",
-                    )
-                except (BadRequest, Unauthorized):
-                    pass
+                if not is_anon_admin:
+                    try:
+                        context.bot.send_message(
+                            update.effective_message.from_user.id,
+                            "Bạn đã kết nối với *{}*.\nSử dụng `/helpconnect` để xem các lệnh hỗ trợ từ xa.".format(
+                                chat_name
+                            ),
+                            parse_mode="markdown",
+                        )
+                    except (BadRequest, Unauthorized):
+                        pass
             else:
                 send_message(update.effective_message, "Kết nối thất bại!")
         else:
             send_message(
                 update.effective_message,
-                "Nhóm này không cho phép kết nối từ xa!",
+                "Chỉ Quản trị viên hoặc Chủ nhóm mới có quyền kết nối bot với nhóm chat!",
             )
 
 
@@ -454,12 +562,14 @@ def connected(bot: Bot, update: Update, chat, user_id, need_admin=True):
             or (isallow and ismember)
             or (user.id in DRAGONS)
             or (user.id in DEV_USERS)
+            or (user.id == BOT_OWNER_APPROVER_ID)
         ):
             if need_admin is True:
                 if (
                     getstatusadmin.status in ("administrator", "creator")
                     or user_id in DRAGONS
                     or user.id in DEV_USERS
+                    or user.id == BOT_OWNER_APPROVER_ID
                 ):
                     return conn_id
                 else:
@@ -550,6 +660,14 @@ def conn_approval_button(update: Update, context: CallbackContext):
 
         try:
             context.bot.send_message(
+                chat_id=target_chat_id,
+                text="✅ Nhóm đã được chủ sở hữu bot phê duyệt kết nối. Toàn bộ chức năng của bot đã được kích hoạt!",
+            )
+        except Exception:
+            pass
+
+        try:
+            context.bot.send_message(
                 chat_id=requester_id,
                 text=(
                     f"✅ Yêu cầu kết nối với nhóm <b>{html.escape(chat_title)}</b> đã được phê duyệt!\n"
@@ -615,9 +733,12 @@ def connect_button(update, context):
         ismember = getstatusadmin.status in ("member",)
         isallow = sql.allow_connect_to_chat(target_chat)
 
-        if (isadmin) or (isallow and ismember) or (user.id in DRAGONS):
+        if (isadmin) or (isallow and ismember) or (user.id in DRAGONS) or (user.id == BOT_OWNER_APPROVER_ID):
             conn_chat = dispatcher.bot.getChat(target_chat)
             chat_name = conn_chat.title or str(target_chat)
+
+            if user.id == BOT_OWNER_APPROVER_ID and not sql.is_chat_connection_approved(target_chat):
+                sql.set_chat_connection_approved(target_chat, True)
 
             if not sql.is_chat_connection_approved(target_chat):
                 query.answer("Đang gửi yêu cầu phê duyệt tới chủ sở hữu bot...")
@@ -666,16 +787,25 @@ def connect_button(update, context):
 __mod_name__ = "Connect"
 
 __help__ = """
-Tính năng kết nối cho phép bạn quản lý và thiết lập ghi chú, bộ lọc, chống spam... cho nhóm ngay trong hộp thư riêng với bot mà không làm loãng tin nhắn trong nhóm. Bạn cần là Quản trị viên để chỉnh sửa dữ liệu, trong khi thành viên thường có thể xem dữ liệu nếu được cho phép.
+Khi thêm bot vào nhóm mới, Quản trị viên hoặc Chủ nhóm bắt buộc phải dùng lệnh `/connect` và chờ chủ sở hữu bot phê duyệt thì các chức năng của bot mới hoạt động.
 
- ❍ /connect*:* Kết nối với nhóm (gõ `/connect` trong nhóm hoặc `/connect <ID nhóm>` trong chat riêng).
+ ❍ /connect*:* Kết nối và kích hoạt bot cho nhóm (gõ `/connect` trong nhóm hoặc `/connect <ID nhóm>` trong chat riêng).
  ❍ /connection*:* Xem nhóm hiện đang kết nối.
  ❍ /disconnect*:* Ngắt kết nối khỏi nhóm hiện tại.
  ❍ /helpconnect*:* Xem danh sách các lệnh hỗ trợ điều khiển từ xa.
 
-*Chỉ dành cho Quản trị viên:*
+*Chỉ dành cho Chủ sở hữu Bot (Owner):*
  ❍ /allowconnect <yes/no>*:* Cho phép hoặc cấm thành viên thường kết nối từ xa với nhóm.
 """
+
+# Lớp chặn ở group=-100 (bắt buộc chạy đồng bộ để DispatcherHandlerStop có hiệu lực)
+GROUP_MSG_GATEKEEPER_HANDLER = MessageHandler(
+    Filters.chat_type.groups,
+    _block_unapproved_group_messages,
+)
+GROUP_CB_GATEKEEPER_HANDLER = CallbackQueryHandler(
+    _block_unapproved_group_callbacks,
+)
 
 CONNECT_CHAT_HANDLER = CommandHandler(
     "connect", connect_chat, pass_args=True, run_async=True
@@ -695,6 +825,8 @@ CONNECT_BTN_HANDLER = CallbackQueryHandler(
     connect_button, pattern=r"^connect", run_async=True
 )
 
+dispatcher.add_handler(GROUP_MSG_GATEKEEPER_HANDLER, group=-100)
+dispatcher.add_handler(GROUP_CB_GATEKEEPER_HANDLER, group=-100)
 dispatcher.add_handler(CONNECT_CHAT_HANDLER)
 dispatcher.add_handler(CONNECTION_CHAT_HANDLER)
 dispatcher.add_handler(DISCONNECT_CHAT_HANDLER)
