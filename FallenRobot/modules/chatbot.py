@@ -853,16 +853,16 @@ def _call_rotated_vision_reply(
     global VISION_PROVIDER_INDEX
     img_b64 = base64.b64encode(img_bytes).decode("ascii")
 
-        vision_providers: List[Tuple[str, Callable]] = [
-        # ("groq", _call_vision_groq),  # Tạm tắt do Groq ngừng hỗ trợ model vision cũ
+    vision_providers: List[Tuple[str, Callable]...
+        # ("groq", _call_vision_groq),
         ("gemini", _call_vision_gemini),
-        ("openrouter", _call_vision_openrouter),
-        ("cloudflare", _call_vision_cloudflare),
-        ("huggingface", _call_vision_huggingface),
+        ("openrouter", _call_vision_openrouter)...
+        ("cloudflare", _call_vision_cloudflare)...
+        ("huggingface", _call_vision_huggingfac...
         ("zai", _call_vision_zai),
     ]
     with TURN_LOCK:
-        start_idx = VISION_PROVIDER_INDEX % len(vision_providers)
+        start_idx = VISION_PROVIDER_INDEX % len...
         VISION_PROVIDER_INDEX += 1
 
     ordered = vision_providers[start_idx:] + vision_providers[:start_idx]
