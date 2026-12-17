@@ -264,8 +264,8 @@ _MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
 _AI_RATE_LOCK = threading.Lock()
 AI_USER_LAST_CALL: Dict[Tuple[int, int], float] = {}
 AI_CHAT_CALL_TIMESTAMPS: Dict[int, Deque[float]] = {}
-AI_USER_COOLDOWN_SEC = 3.0
-AI_CHAT_MAX_PER_MIN = 20
+AI_USER_COOLDOWN_SEC = 4.0
+AI_CHAT_MAX_PER_MIN = 13
 MAX_AI_USER_CACHE = 5000
 
 TURN_LOCK = threading.Lock()
@@ -2554,7 +2554,7 @@ def _should_trigger_chatbot(context: CallbackContext, message) -> bool:
     if not text:
         return False
 
-    if re.search(r"(?:^|\W)thư(?:$|\W)", text, flags=re.IGNORECASE):
+    if re.search(r"(?:^|\W)thư\s+ơi(?:$|\W)", text, flags=re.IGNORECASE):
         return True
 
     bot_uname = (BOT_USERNAME or context.bot.username or "").lstrip("@").lower()
@@ -2681,7 +2681,7 @@ __help__ = f"""
 *{BOT_NAME} (Thư) trò chuyện tự nhiên kiểu bạn thân hiểu chuyện — xem ảnh, tra thời tiết, dịch thuật, từ điển, anime/manga, nhạc và tìm kiếm Internet thời gian thực:*
 
  ❍ Khi nào Thư trả lời?
-   • Nhắc đến tên *"Thư"* trong tin nhắn (hoặc gửi ảnh kèm caption / reply ảnh).
+   • Nhắc đến tên *"Thư ơi"* trong tin nhắn (hoặc gửi ảnh kèm caption / reply ảnh).
    • Gắn thẻ `@{BOT_USERNAME}` trong tin nhắn.
    • Reply trực tiếp tin nhắn `[From Thư]` của bot.
 
