@@ -59,9 +59,9 @@ RAPIDAPI_HOSTS: List[str] = [
     if h.strip() and "network-as-code" not in h.strip()
 ] or ["social-download-all-in-one.p.rapidapi.com"]
 
-MAX_DOWNLOAD_BYTES = 48 * 1024 * 1024
-DL_USER_COOLDOWN = 4.0
-_DL_SEMAPHORE = threading.Semaphore(3)
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+DL_USER_COOLDOWN = 5.0
+_DL_SEMAPHORE = threading.Semaphore(2)
 
 _HTTP_SESSION = requests.Session()
 _HTTP_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32, max_retries=0)
