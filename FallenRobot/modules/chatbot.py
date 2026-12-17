@@ -201,8 +201,8 @@ GROQ_VISION_MODELS = [
 ]
 OPENROUTER_VISION_MODELS = [
     "openrouter/free",
-    "google/gemma-3-27b-it:free",
-    "qwen/qwen2.5-vl-72b-instruct:free",
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
 ]
 CLOUDFLARE_VISION_MODELS = [
     "@cf/meta/llama-3.2-11b-vision-instruct",
@@ -853,8 +853,8 @@ def _call_rotated_vision_reply(
     global VISION_PROVIDER_INDEX
     img_b64 = base64.b64encode(img_bytes).decode("ascii")
 
-    vision_providers: List[Tuple[str, Callable]] = [
-        ("groq", _call_vision_groq),
+        vision_providers: List[Tuple[str, Callable]] = [
+        # ("groq", _call_vision_groq),  # Tạm tắt do Groq ngừng hỗ trợ model vision cũ
         ("gemini", _call_vision_gemini),
         ("openrouter", _call_vision_openrouter),
         ("cloudflare", _call_vision_cloudflare),
