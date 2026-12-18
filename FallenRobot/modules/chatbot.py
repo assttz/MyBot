@@ -42,7 +42,7 @@ except ImportError:
     Image = None
 
 import FallenRobot.modules.sql.chatbot_sql as sql
-from FallenRobot import BOT_ID, BOT_NAME, BOT_USERNAME, LOGGER, OWNER_ID, dispatcher
+from FallenRobot import BOT_ID, BOT_NAME, BOT_USERNAME, LOGGER, PRIMARY_OWNER_ID, dispatcher
 from FallenRobot.modules.helper_funcs.chat_status import user_admin, user_admin_no_reply
 from FallenRobot.modules.log_channel import gloggable
 
@@ -414,7 +414,7 @@ def _set_model_cooldown(key: str, seconds: float):
 # CẢNH BÁO LỖI & NHẮC HẾT HẠN API KEY VỀ CHAT RIÊNG VỚI OWNER
 # ==============================================================================
 def _report_api_error_to_owner(bot, provider_name: str, detail: str):
-    if not OWNER_ID or not bot:
+    if not PRIMARY_OWNER_ID or not bot:
         return
 
     now = time.time()
@@ -447,7 +447,7 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
 
 def _check_kilo_key_expiry_reminder(bot):
     global _KILO_EXPIRY_WARNED_DATE
-    if not KILO_API_KEY or not OWNER_ID or not bot:
+    if not KILO_API_KEY or not PRIMARY_OWNER_ID or not bot:
         return
 
     today = _get_vn_datetime_now().date()
