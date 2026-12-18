@@ -6,7 +6,8 @@ class Config(object):
     # Lưu ý: Khi deploy trên Render (ENV=True), bot sẽ ưu tiên đọc từ Environment Variables.
     # ==========================================================================
     TOKEN = ""  # Token bot lấy từ @BotFather
-    OWNER_ID = 8488872625  # ID Telegram của chủ sở hữu bot (số nguyên)
+    OWNER_ID = 8488872625  # ID Telegram của chủ sở hữu chính (nhận cảnh báo lỗi API)
+    CO_OWNER_IDS = []  # Danh sách ID Telegram của Co-Owner (đầy đủ quyền trừ nhận báo lỗi)
     OWNER_USERNAME = "assttz"  # Username Telegram của chủ sở hữu bot (không có @)
     BOT_ID = 0  # ID của bot (tự động nhận diện khi khởi động)
 
