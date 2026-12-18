@@ -27,7 +27,7 @@ try:
 except ImportError:
     yt_dlp = None
 
-from FallenRobot import LOGGER, OWNER_ID, dispatcher
+from FallenRobot import LOGGER, PRIMARY_OWNER_ID, dispatcher, notify_primary_owner
 from FallenRobot.modules.helper_funcs.chat_status import user_admin
 from FallenRobot.modules.sql import BASE, SESSION
 
@@ -143,7 +143,7 @@ def set_autodl_enabled(chat_id: int, enabled: bool):
 
 
 # ==============================================================================
-# CẢNH BÁO LỖI API VỀ OWNER, CHỐNG SPAM & XOAY VÒNG CHIA TẢI
+# CẢNH BÁO LỖI API VỀ OWNER CHÍNH, CHỐNG SPAM & XOAY VÒNG CHIA TẢI
 # ==============================================================================
 _ERR_LOCK = threading.RLock()
 _LAST_ERR_TS: Dict[str, float] = {}
@@ -159,7 +159,7 @@ _GENERAL_POOL_IDX = 0
 
 def _report_dl_api_error(bot, provider: str, detail: str):
     LOGGER.warning(f"[SocialDL] Lỗi {provider}: {detail}")
-    if not OWNER_ID or not bot:
+    if not PRIMARY_OWNER_ID or not bot:
         return
     now = time.time()
     key = f"social_dl:{provider}"
@@ -176,12 +176,7 @@ def _report_dl_api_error(bot, provider: str, detail: str):
         f"• <b>Chi tiết:</b> <code>{html.escape((detail or '')[:260])}</code>"
     )
     try:
-        bot.send_message(
-            chat_id=int(OWNER_ID),
-            text=msg,
-            parse_mode=ParseMode.HTML,
-            skip_cleanup=True,
-        )
+        notify_primary_owner(bot, msg, parse_mode=ParseMode.HTML)
     except Exception:
         pass
 
