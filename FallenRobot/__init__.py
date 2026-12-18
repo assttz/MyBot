@@ -28,13 +28,32 @@ if sys.version_info[0] < 3 or sys.version_info[1] < 6:
 
 ENV = bool(os.environ.get("ENV", False))
 
+
+def _parse_int_id_set(raw_value) -> set:
+    """Chuyển chuỗi hoặc iterable chứa ID (ngăn cách bằng dấu phẩy/khoảng trắng) thành set[int]."""
+    if not raw_value:
+        return set()
+    if isinstance(raw_value, (list, tuple, set)):
+        items = raw_value
+    else:
+        items = str(raw_value).replace(",", " ").split()
+    result = set()
+    for item in items:
+        s = str(item).strip()
+        if s and s.lstrip("-").isdigit():
+            result.add(int(s))
+    return result
+
+
 if ENV:
     TOKEN = os.environ.get("TOKEN", None)
 
     try:
         OWNER_ID = int(os.environ.get("OWNER_ID", None))
-    except ValueError:
+    except (ValueError, TypeError):
         raise Exception("Biến môi trường OWNER_ID của bạn không phải là số nguyên hợp lệ.")
+
+    CO_OWNER_IDS = _parse_int_id_set(os.environ.get("CO_OWNER_IDS", ""))
 
     JOIN_LOGGER = os.environ.get("JOIN_LOGGER", None)
     OWNER_USERNAME = os.environ.get("OWNER_USERNAME", None)
@@ -109,8 +128,10 @@ else:
 
     try:
         OWNER_ID = int(Config.OWNER_ID)
-    except ValueError:
+    except (ValueError, TypeError):
         raise Exception("Biến OWNER_ID trong config không phải là số nguyên hợp lệ.")
+
+    CO_OWNER_IDS = _parse_int_id_set(getattr(Config, "CO_OWNER_IDS", set()))
 
     JOIN_LOGGER = Config.JOIN_LOGGER
     OWNER_USERNAME = Config.OWNER_USERNAME
@@ -177,8 +198,36 @@ else:
     except ValueError:
         raise Exception("Danh sách BL_CHATS chứa ID nhóm không hợp lệ.")
 
-DRAGONS.add(OWNER_ID)
-DEV_USERS.add(OWNER_ID)
+# Tách rõ Owner chính (nhận báo lỗi) và tập OWNER_IDS (toàn bộ quyền Owner + Co-Owner)
+PRIMARY_OWNER_ID = int(OWNER_ID) if OWNER_ID else 0
+OWNER_IDS = ({PRIMARY_OWNER_ID} if PRIMARY_OWNER_ID else set()) | CO_OWNER_IDS
+
+
+def is_bot_owner(user_id) -> bool:
+    """Trả về True nếu user_id là Owner chính hoặc Co-Owner."""
+    if user_id is None:
+        return False
+    try:
+        return int(user_id) in OWNER_IDS
+    except (TypeError, ValueError):
+        return False
+
+
+def notify_primary_owner(bot, text: str, parse_mode=None, reply_markup=None):
+    """Chỉ gửi cảnh báo lỗi/hệ thống tới Owner chính (không gửi cho Co-Owner)."""
+    if not PRIMARY_OWNER_ID or not bot:
+        return None
+    kwargs = {"chat_id": PRIMARY_OWNER_ID, "text": text}
+    if parse_mode is not None:
+        kwargs["parse_mode"] = parse_mode
+    if reply_markup is not None:
+        kwargs["reply_markup"] = reply_markup
+    return bot.send_message(**kwargs)
+
+
+# Cấp đầy đủ quyền DRAGONS & DEV_USERS cho cả Owner chính và Co-Owner
+DRAGONS.update(OWNER_IDS)
+DEV_USERS.update(OWNER_IDS)
 
 if not SPAMWATCH_API:
     sw = None
@@ -207,11 +256,13 @@ BOT_ID = dispatcher.bot.id
 BOT_NAME = dispatcher.bot.first_name
 BOT_USERNAME = dispatcher.bot.username
 
-DRAGONS = list(DRAGONS) + list(DEV_USERS)
-DEV_USERS = list(DEV_USERS)
+DRAGONS = list(set(DRAGONS) | set(DEV_USERS))
+DEV_USERS = list(set(DEV_USERS))
 WOLVES = list(WOLVES)
 DEMONS = list(DEMONS)
 TIGERS = list(TIGERS)
+CO_OWNER_IDS = list(CO_OWNER_IDS)
+OWNER_IDS = list(OWNER_IDS)
 
 # Ép toàn bộ CommandHandler / MessageHandler / RegexHandler của telegram.ext dùng Custom*Handler
 from FallenRobot.modules.helper_funcs.handlers import (
