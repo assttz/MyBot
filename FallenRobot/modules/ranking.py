@@ -23,7 +23,7 @@ from telegram.error import BadRequest, Unauthorized
 from telegram.ext import CallbackContext, CommandHandler, Filters, MessageHandler
 from telegram.utils.helpers import mention_html
 
-from FallenRobot import LOGGER, OWNER_ID, dispatcher, updater
+from FallenRobot import LOGGER, PRIMARY_OWNER_ID, dispatcher, is_bot_owner, updater
 from FallenRobot.modules.helper_funcs.chat_status import is_user_admin
 from FallenRobot.modules.helper_funcs.extraction import extract_user_and_text
 from FallenRobot.modules.sql import BASE, SESSION
@@ -444,7 +444,7 @@ def get_energy_gain_per_msg(level: int) -> int:
 
 def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
     """Gửi thông báo lỗi API key render ảnh về chat riêng với Owner."""
-    if not OWNER_ID or not bot:
+    if not PRIMARY_OWNER_ID or not bot:
         return
 
     now = time.time()
@@ -466,7 +466,7 @@ def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
     )
     try:
         bot.send_message(
-            chat_id=int(OWNER_ID),
+            chat_id=int(PRIMARY_OWNER_ID),
             text=msg_text,
             parse_mode=ParseMode.HTML,
         )
@@ -624,7 +624,7 @@ def format_big_number(val: int) -> str:
 
 def _is_supreme_cultivator(chat, user_id: int) -> bool:
     """Kiểm tra người dùng có phải Creator của nhóm hoặc OWNER_ID của bot không."""
-    if OWNER_ID and int(user_id) == int(OWNER_ID):
+    if is_bot_owner(user_id):
         return True
     try:
         member = chat.get_member(user_id)
@@ -640,7 +640,7 @@ def _get_chat_creator_id(chat) -> Optional[int]:
                 return adm.user.id
     except Exception:
         pass
-    return int(OWNER_ID) if OWNER_ID else None
+    return int(PRIMARY_OWNER_ID) if PRIMARY_OWNER_ID else None
 
 
 def _delete_msg_job(context: CallbackContext):
