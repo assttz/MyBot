@@ -17,13 +17,13 @@ from telegram.utils.helpers import mention_html
 
 import FallenRobot.modules.sql.blacklistusers_sql as sql
 import FallenRobot.modules.sql.users_sql as users_sql
-from FallenRobot import LOGGER, OWNER_ID, dispatcher
+from FallenRobot import LOGGER, dispatcher, is_bot_owner
 from FallenRobot.modules.log_channel import gloggable
 from FallenRobot.modules.users import get_user_id
 
 
 def _is_owner_only(user) -> bool:
-    return bool(user and OWNER_ID and int(user.id) == int(OWNER_ID))
+    return bool(user and is_bot_owner(user.id))
 
 
 def _resolve_target_user(
@@ -150,7 +150,7 @@ def block_user_cmd(update: Update, context: CallbackContext) -> str:
     bot = context.bot
     args = context.args or []
 
-    # Chỉ duy nhất Owner được phép sử dụng
+    # Chỉ Owner hoặc Co-Owner được phép sử dụng
     if not _is_owner_only(user):
         return ""
 
@@ -170,8 +170,8 @@ def block_user_cmd(update: Update, context: CallbackContext) -> str:
         message.reply_text("❌ Không thể tự khóa chính bot.")
         return ""
 
-    if int(target_id) == int(OWNER_ID):
-        message.reply_text("❌ Không thể khóa tài khoản Owner.")
+    if is_bot_owner(target_id):
+        message.reply_text("❌ Không thể khóa tài khoản Owner / Co-Owner.")
         return ""
 
     sql.blacklist_user(
@@ -301,7 +301,7 @@ def blocklist_cmd(update: Update, context: CallbackContext):
 def _block_intercept_all(update: Update, context: CallbackContext):
     """Chặn tuyệt đối mọi update từ người dùng bị /block trước khi chạm tới bất kỳ module nào."""
     user = update.effective_user
-    if not user or int(user.id) == int(OWNER_ID):
+    if not user or is_bot_owner(user.id):
         return
     if sql.is_user_blacklisted(user.id):
         if update.callback_query:
