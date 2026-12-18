@@ -15,6 +15,7 @@ from FallenRobot import (
     TIGERS,
     WOLVES,
     dispatcher,
+    is_bot_owner,
 )
 from FallenRobot.modules.sql.approve_sql import is_approved
 
@@ -83,6 +84,8 @@ Bot.get_chat_administrators = _cached_bot_get_chat_administrators
 
 
 def is_whitelist_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
+    if is_bot_owner(user_id):
+        return True
     if any(user_id in user for user in [WOLVES, TIGERS, DEMONS, DRAGONS, DEV_USERS]):
         return True
     if chat and getattr(chat, "id", None) and chat.type != "private":
@@ -91,16 +94,17 @@ def is_whitelist_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bo
 
 
 def is_support_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
-    return user_id in DEMONS or user_id in DRAGONS or user_id in DEV_USERS
+    return is_bot_owner(user_id) or user_id in DEMONS or user_id in DRAGONS or user_id in DEV_USERS
 
 
 def is_sudo_plus(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
-    return user_id in DRAGONS or user_id in DEV_USERS
+    return is_bot_owner(user_id) or user_id in DRAGONS or user_id in DEV_USERS
 
 
 def is_user_admin(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
     if (
-        chat.type == "private"
+        chat.type in ("private", "channel")
+        or is_bot_owner(user_id)
         or user_id in DRAGONS
         or user_id in DEV_USERS
         or chat.all_members_are_administrators
@@ -140,6 +144,7 @@ def can_delete(chat: Chat, bot_id: int) -> bool:
 def is_user_ban_protected(chat: Chat, user_id: int, member: ChatMember = None) -> bool:
     if (
         chat.type == "private"
+        or is_bot_owner(user_id)
         or user_id in DRAGONS
         or user_id in DEV_USERS
         or user_id in WOLVES
@@ -161,12 +166,35 @@ def is_user_in_chat(chat: Chat, user_id: int) -> bool:
     return member.status not in ("left", "kicked")
 
 
+def owner_plus(func):
+    """Chỉ cho phép Owner chính hoặc Co-Owner sử dụng."""
+    @wraps(func)
+    def is_owner_plus_func(update: Update, context: CallbackContext, *args, **kwargs):
+        user = update.effective_user
+
+        if user and is_bot_owner(user.id):
+            return func(update, context, *args, **kwargs)
+        elif not user:
+            pass
+        elif DEL_CMDS and update.effective_message and update.effective_message.text and " " not in update.effective_message.text:
+            try:
+                update.effective_message.delete()
+            except Exception:
+                pass
+        else:
+            update.effective_message.reply_text(
+                "Đây là lệnh dành riêng cho Chủ sở hữu bot. Bạn không có quyền sử dụng."
+            )
+
+    return is_owner_plus_func
+
+
 def dev_plus(func):
     @wraps(func)
     def is_dev_plus_func(update: Update, context: CallbackContext, *args, **kwargs):
         user = update.effective_user
 
-        if user and user.id in DEV_USERS:
+        if user and (is_bot_owner(user.id) or user.id in DEV_USERS):
             return func(update, context, *args, **kwargs)
         elif not user:
             pass
@@ -247,6 +275,8 @@ def user_admin(func):
         user = update.effective_user
         chat = update.effective_chat
 
+        if chat and chat.type == "channel":
+            return func(update, context, *args, **kwargs)
         if user and is_user_admin(chat, user.id):
             return func(update, context, *args, **kwargs)
         elif not user:
@@ -272,6 +302,8 @@ def user_admin_no_reply(func):
         user = update.effective_user
         chat = update.effective_chat
 
+        if chat and chat.type == "channel":
+            return func(update, context, *args, **kwargs)
         if user and is_user_admin(chat, user.id):
             return func(update, context, *args, **kwargs)
         elif not user:
@@ -418,6 +450,7 @@ def user_can_ban(func):
         member = update.effective_chat.get_member(user)
         if (
             not (member.can_restrict_members or member.status == "creator")
+            and not is_bot_owner(user)
             and user not in DRAGONS
             and user not in [777000, 1087968824]
         ):
