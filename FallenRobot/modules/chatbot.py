@@ -436,7 +436,7 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
     )
     try:
         bot.send_message(
-            chat_id=int(OWNER_ID),
+            chat_id=int(PRIMARY_OWNER_ID),
             text=msg_text,
             parse_mode=ParseMode.HTML,
             skip_cleanup=True,
@@ -471,7 +471,7 @@ def _check_kilo_key_expiry_reminder(bot):
     )
     try:
         bot.send_message(
-            chat_id=int(OWNER_ID),
+            chat_id=int(PRIMARY_OWNER_ID),
             text=(
                 f"⏰ <b>NHẮC NHỞ GIA HẠN API KEY KILO — MODULE CHATBOT</b>\n\n"
                 f"• <b>Tình trạng:</b> {status_line}\n"
