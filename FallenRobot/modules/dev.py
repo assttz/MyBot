@@ -6,11 +6,11 @@ from telegram import ParseMode, TelegramError, Update
 from telegram.error import Unauthorized
 from telegram.ext import CallbackContext, CommandHandler
 
-from FallenRobot import OWNER_ID, dispatcher
+from FallenRobot import dispatcher, is_bot_owner
 
 
 def _is_owner(user) -> bool:
-    return bool(user and OWNER_ID and int(user.id) == int(OWNER_ID))
+    return bool(user and is_bot_owner(user.id))
 
 
 def leave(update: Update, context: CallbackContext):
