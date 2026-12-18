@@ -38,10 +38,12 @@ from FallenRobot import (
     DEV_USERS,
     DRAGONS,
     LOGGER,
-    OWNER_ID,
+    OWNER_IDS,
+    PRIMARY_OWNER_ID,
     SUPPORT_CHAT,
     StartTime,
     dispatcher,
+    is_bot_owner,
     updater,
 )
 from FallenRobot.modules import ALL_MODULES
@@ -82,8 +84,12 @@ def _check_group_admin_live(chat, user_id: int) -> bool:
     except Exception:
         return False
 
-    privileged = {int(x) for x in ([OWNER_ID] + list(DRAGONS or []) + list(DEV_USERS or [])) if x}
-    if uid_int in privileged or uid_int == 1087968824:
+    privileged = {
+        int(x)
+        for x in (list(OWNER_IDS or []) + list(DRAGONS or []) + list(DEV_USERS or []))
+        if x
+    }
+    if is_bot_owner(uid_int) or uid_int in privileged or uid_int == 1087968824:
         return True
 
     try:
@@ -103,8 +109,12 @@ def _is_any_group_admin(bot: Bot, user_id: int) -> bool:
     except Exception:
         return False
 
-    privileged = {int(x) for x in ([OWNER_ID] + list(DRAGONS or []) + list(DEV_USERS or [])) if x}
-    if uid_int in privileged:
+    privileged = {
+        int(x)
+        for x in (list(OWNER_IDS or []) + list(DRAGONS or []) + list(DEV_USERS or []))
+        if x
+    }
+    if is_bot_owner(uid_int) or uid_int in privileged:
         return True
 
     try:
@@ -390,7 +400,7 @@ def start(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# BÁO LỖI TỰ ĐỘNG VỀ PM OWNER (GHI RÕ MODULE, VỊ TRÍ DÒNG CODE & CHI TIẾT LỖI)
+# BÁO LỖI TỰ ĐỘNG VỀ PM OWNER CHÍNH (KHÔNG GỬI CHO CO-OWNER)
 # ==============================================================================
 _GLOBAL_ERR_LOCK = threading.Lock()
 _GLOBAL_ERR_CACHE = {}
@@ -447,7 +457,7 @@ def report_module_error_to_owner(
     chat_info: str = "",
     user_info: str = "",
 ):
-    if not OWNER_ID or not bot:
+    if not PRIMARY_OWNER_ID or not bot:
         return
 
     now = time.time()
@@ -475,13 +485,13 @@ def report_module_error_to_owner(
     text_msg = "\n".join(lines)[:4090]
     try:
         bot.send_message(
-            chat_id=int(OWNER_ID),
+            chat_id=int(PRIMARY_OWNER_ID),
             text=text_msg,
             parse_mode=ParseMode.HTML,
             skip_cleanup=True,
         )
     except Exception as send_exc:
-        LOGGER.warning(f"Không thể gửi báo lỗi về Owner: {send_exc}")
+        LOGGER.warning(f"Không thể gửi báo lỗi về Owner chính: {send_exc}")
 
 
 def error_callback(update: Update, context: CallbackContext):
@@ -680,7 +690,7 @@ def Fallen_about_callback(update: Update, context: CallbackContext):
                     ],
                     [
                         InlineKeyboardButton(
-                            text="Nhà phát triển", url=f"tg://user?id={OWNER_ID}"
+                            text="Nhà phát triển", url=f"tg://user?id={PRIMARY_OWNER_ID}"
                         ),
                         InlineKeyboardButton(
                             text="Mã nguồn",
@@ -710,7 +720,7 @@ def Fallen_about_callback(update: Update, context: CallbackContext):
                     ],
                     [
                         InlineKeyboardButton(
-                            text="Nhà phát triển", url=f"tg://user?id={OWNER_ID}"
+                            text="Nhà phát triển", url=f"tg://user?id={PRIMARY_OWNER_ID}"
                         ),
                         InlineKeyboardButton(
                             text="GitHub",
