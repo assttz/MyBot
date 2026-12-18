@@ -24,7 +24,7 @@ from telegram.ext import (
 )
 from telegram.utils.helpers import mention_html
 
-from FallenRobot import BOT_USERNAME, LOGGER, OWNER_ID, dispatcher, updater
+from FallenRobot import BOT_USERNAME, LOGGER, OWNER_IDS, PRIMARY_OWNER_ID, dispatcher, is_bot_owner, updater
 from FallenRobot.modules.helper_funcs.chat_status import is_user_admin
 
 # ==============================================================================
@@ -706,7 +706,7 @@ PM_MESSENGER_CHAT_MAP: Dict[int, int] = {}
 # ==============================================================================
 def _is_admin_safe(chat, user_id: int) -> bool:
     """Kiểm tra Admin/Creator trực tiếp (tránh miss khi ADMIN_CACHE chưa nạp)."""
-    if OWNER_ID and int(user_id) == int(OWNER_ID):
+    if is_bot_owner(user_id):
         return True
     if user_id == 1087968824:
         return True
@@ -811,8 +811,8 @@ def _notify_group_admins_pm(bot, chat_id: int, text: str):
     except Exception:
         pass
 
-    if OWNER_ID:
-        notified.add(int(OWNER_ID))
+    for oid in OWNER_IDS:
+    notified.add(int(oid))
 
     for admin_uid in notified:
         _send_pm_safe(bot, admin_uid, text)
@@ -1410,10 +1410,10 @@ def tamdungvan_command(update: Update, context: CallbackContext):
         skip_cleanup=True,
     )
 
-    if OWNER_ID and user.id != int(OWNER_ID):
-        _send_pm_safe(
-            context.bot,
-            int(OWNER_ID),
+    if PRIMARY_OWNER_ID and user.id != int(PRIMARY_OWNER_ID):
+    _send_pm_safe(
+        context.bot,
+        int(PRIMARY_OWNER_ID),
             f"{GAME_PREFIX} ⏸ <b>Thông báo tạm dừng Ma Sói</b>\n"
             f"• Nhóm: <b>{html.escape(game.chat_title)}</b> (<code>{chat.id}</code>)\n"
             f"• Người thực hiện: {mention_html(user.id, html.escape(user.full_name or str(user.id)))}\n"
@@ -1595,10 +1595,10 @@ def _begin_night_phase(bot, chat_id: int):
                 ),
                 skip_cleanup=True,
             )
-            if OWNER_ID:
+                        if PRIMARY_OWNER_ID:
                 _send_pm_safe(
                     bot,
-                    int(OWNER_ID),
+                    int(PRIMARY_OWNER_ID),
                     f"{GAME_PREFIX} ⚠️ Bot tự tạm dừng Ma Sói tại nhóm <code>{chat_id}</code> do RAM cao ({rss_mb:.1f} MB).",
                 )
             return
