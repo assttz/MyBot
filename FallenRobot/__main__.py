@@ -152,6 +152,13 @@ def build_help_keyboard(page_num: int):
                 btn.text = "• Trang Chủ •"
             elif btn.callback_data == "help_module(games)":
                 btn.callback_data = "help_games"
+
+    if page_num == 0:
+        keyboard.insert(
+            0,
+            [InlineKeyboardButton(text="👑 Founder", callback_data="help_founder")],
+        )
+
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -570,12 +577,26 @@ def help_button(update, context):
     mod_match = re.match(r"help_module\((.+?)\)", query.data)
     gamemod_match = re.match(r"help_gamemod\((.+?)\)", query.data)
     games_menu_match = query.data == "help_games"
+    founder_match = query.data == "help_founder"
     prev_match = re.match(r"help_prev\((.+?)\)", query.data)
     next_match = re.match(r"help_next\((.+?)\)", query.data)
     back_match = re.match(r"help_back", query.data)
 
     try:
-        if games_menu_match:
+        if founder_match:
+            from FallenRobot.modules.founder import (
+                build_founder_keyboard,
+                build_founder_text,
+            )
+
+            query.message.edit_text(
+                text=build_founder_text(context.bot),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=build_founder_keyboard(),
+            )
+
+        elif games_menu_match:
             if not GAME_MODULES:
                 text = (
                     "🎮 *Danh sách Games*\n\n"
