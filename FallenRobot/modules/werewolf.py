@@ -812,7 +812,7 @@ def _notify_group_admins_pm(bot, chat_id: int, text: str):
         pass
 
     for oid in OWNER_IDS:
-    notified.add(int(oid))
+        notified.add(int(oid))
 
     for admin_uid in notified:
         _send_pm_safe(bot, admin_uid, text)
