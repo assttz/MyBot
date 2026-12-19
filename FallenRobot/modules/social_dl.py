@@ -436,7 +436,7 @@ def _resolve_tiktok_lovetik_fallback(url: str, platform: str) -> Optional[dict]:
                 "Origin": "https://lovetik.com",
                 "Referer": "https://lovetik.com/",
             },
-            timeout=14,
+            timeout=25,
         )
         if resp.status_code != 200:
             return None
@@ -503,7 +503,6 @@ def _resolve_facebook_direct(url: str) -> Optional[dict]:
             if resp.status_code != 200:
                 continue
             raw_html = resp.text
-            # Giải mã chuỗi escape trong JSON nhúng của Facebook
             unescaped = raw_html.replace("\\/", "/").replace("\\u0025", "%")
 
             title_m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']', raw_html)
@@ -512,7 +511,6 @@ def _resolve_facebook_direct(url: str) -> Optional[dict]:
             if caption.lower() in ("facebook", "log into facebook", "đăng nhập facebook"):
                 caption = ""
 
-            # 1. Tìm link video MP4 trực tiếp từ JSON GraphQL của Facebook
             vid_patterns = [
                 r'"playable_url_quality_hd"\s*:\s*"(https://[^"]+)"',
                 r'"browser_native_hd_url"\s*:\s*"(https://[^"]+)"',
@@ -535,7 +533,6 @@ def _resolve_facebook_direct(url: str) -> Optional[dict]:
                             "force_stream": True,
                         }
 
-            # 2. Nếu là bài đăng ảnh công khai (không có video)
             img_m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', raw_html)
             if img_m:
                 img_url = html.unescape(img_m.group(1))
@@ -900,7 +897,6 @@ def _resolve_spotify_direct(url: str) -> Optional[dict]:
     if not track_query:
         return None
 
-    # Thử tìm trên SoundCloud trước (không bị IP server chặn), sau đó mới tới YouTube
     for search_prefix in (f"scsearch1:{track_query}", f"ytsearch1:{track_query} audio"):
         res = _download_audio_via_ytdlp_bytes(search_prefix, "Spotify")
         if res:
@@ -1130,7 +1126,6 @@ def _parse_cobalt_response(data: dict, base_url: str, platform: str, is_audio_on
 
 def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
     global _COBALT_IDX
-    # Bỏ qua Cobalt với YouTube & Spotify (không được Cobalt hỗ trợ trực tiếp trên IP server)
     if not COBALT_API_URLS or platform in ("YouTube", "Spotify"):
         return None
 
@@ -1170,7 +1165,6 @@ def _resolve_via_cobalt(bot, url: str, platform: str) -> Optional[dict]:
                     continue
                 if resp.status_code != 200:
                     body_txt = resp.text[:180]
-                    # Không báo spam về Owner nếu chỉ là lỗi định dạng link đơn lẻ
                     if not any(
                         ignored in body_txt
                         for ignored in ("error.api.link.invalid", "error.api.fetch.empty", "error.api.content")
@@ -1403,7 +1397,6 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
     url = _expand_short_url(url)
     platform = _detect_platform(url)
 
-    # TẦNG 1: Đua song song các nguồn chuyên biệt tốc độ cao theo nền tảng
     if platform in ("TikTok", "Douyin"):
         res = _race_resolvers(
             [
@@ -1468,7 +1461,6 @@ def _resolve_social_media(bot, url: str, platform: str) -> Optional[dict]:
         if res:
             return res
 
-    # TẦNG 2: Xây dựng bể API đa nền tảng dự phòng xoay vòng
     general_pool: List[Tuple[str, Callable[[], Optional[dict]]]] = []
     if COBALT_API_URLS and platform not in ("YouTube", "Spotify", "SoundCloud"):
         general_pool.append(("Cobalt", lambda: _resolve_via_cobalt(bot, url, platform)))
@@ -1543,9 +1535,9 @@ def _download_stream_to_bytesio(
                 try:
                     with Image.open(buf) as im:
                         rgb_im = im.convert("RGB")
-                        rgb_im.thumbnail((2048, 2048), Image.LANCZOS)
+                        rgb_im.thumbnail((1280, 1280), Image.LANCZOS)
                         jpg_buf = BytesIO()
-                        rgb_im.save(jpg_buf, format="JPEG", quality=88, optimize=True)
+                        rgb_im.save(jpg_buf, format="JPEG", quality=80, optimize=True)
                         jpg_buf.name = filename
                         jpg_buf.seek(0)
                         buf.close()
@@ -1668,7 +1660,7 @@ def _send_resolved_media(
                     bio.close()
             return False
 
-        # Với album >= 2 ảnh (X, TikTok/Douyin slideshow...): tải song song về JPEG chuẩn rồi gửi MediaGroup
+        # Với album >= 2 ảnh: tải song song về JPEG chuẩn rồi gửi MediaGroup
         target_urls = urls[:10]
         downloaded_map: Dict[int, BytesIO] = {}
         with ThreadPoolExecutor(max_workers=min(4, len(target_urls))) as pool:
@@ -1721,7 +1713,7 @@ def _send_resolved_media(
                         chat_id=chat_id,
                         media=stream_group,
                         reply_to_message_id=reply_to_id,
-                        timeout=60,
+                        timeout=120,
                     )
                     return True
                 except Exception as exc:
@@ -1739,7 +1731,7 @@ def _send_resolved_media(
                                 chat_id=chat_id,
                                 media=url_group,
                                 reply_to_message_id=reply_to_id,
-                                timeout=60,
+                                timeout=120,
                             )
                             return True
                         except Exception as url_exc:
@@ -1787,7 +1779,7 @@ def _send_resolved_media(
                     title=title[:64],
                     performer=performer[:64],
                     reply_to_message_id=reply_to_id,
-                    skip_cleanup=True,
+                    timeout=90,
                 )
                 return True
             except Exception as exc:
@@ -1813,7 +1805,7 @@ def _send_resolved_media(
                     title=title[:64],
                     performer=performer[:64],
                     reply_to_message_id=reply_to_id,
-                    skip_cleanup=True,
+                    timeout=90,
                 )
                 return True
             except Exception as exc:
