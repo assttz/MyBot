@@ -323,10 +323,6 @@ def _util_http_get(
     headers: Optional[dict] = None,
     timeout: float = 6.0,
 ):
-    """
-    Hàm GET thống nhất ưu tiên httpx.Client (nhanh, hỗ trợ pool kết nối tốt)
-    và tự động dự phòng sang requests.Session nếu chưa cài httpx.
-    """
     req_headers = dict(_DEFAULT_HEADERS)
     if headers:
         req_headers.update(headers)
@@ -353,10 +349,6 @@ def _pick_rotated_key(pool_name: str, keys: List[str]) -> str:
 
 
 def _get_rotated_proxy_nodes() -> List[Tuple[int, str, str, str]]:
-    """
-    Trả về danh sách các node Proxy Worker đã xoay vòng theo Round-Robin:
-    Mỗi phần tử là tuple: (node_index, proxy_url, cf_account_id, cf_api_key_fallback)
-    """
     n_proxies = len(AI_PROXY_URLS)
     n_cf_accs = len(CLOUDFLARE_ACCOUNT_IDS)
     total_nodes = max(n_proxies, n_cf_accs)
@@ -411,7 +403,7 @@ def _set_model_cooldown(key: str, seconds: float):
 
 
 # ==============================================================================
-# CẢNH BÁO LỖI & NHẮC HẾT HẠN API KEY VỀ CHAT RIÊNG VỚI OWNER
+# CẢNH BÁO LỖI & NHẮC HẾT HẠN API KEY VỀ CHAT RIÊNG VỚI OWNER CHÍNH
 # ==============================================================================
 def _report_api_error_to_owner(bot, provider_name: str, detail: str):
     if not PRIMARY_OWNER_ID or not bot:
@@ -442,7 +434,7 @@ def _report_api_error_to_owner(bot, provider_name: str, detail: str):
             skip_cleanup=True,
         )
     except Exception as exc:
-        LOGGER.warning(f"Không thể gửi báo lỗi API Chatbot về Owner: {exc}")
+        LOGGER.warning(f"Không thể gửi báo lỗi API Chatbot về Owner chính: {exc}")
 
 
 def _check_kilo_key_expiry_reminder(bot):
@@ -1027,11 +1019,9 @@ _TIME_ONLY_REGEX = re.compile(
 
 
 def _extract_weather_city(user_text: str) -> str:
-    """Trích xuất tên tỉnh/thành phố từ câu hỏi thời tiết; mặc định là Hà Nội."""
     text = re.sub(r"@\w+", "", user_text or "")
     text = re.sub(r"\bthư\b", "", text, flags=re.IGNORECASE)
 
-    # Ưu tiên cụm sau "ở / tại / của / thời tiết / nhiệt độ"
     m = re.search(
         r"(?:thời tiết|nhiệt độ|dự báo|ở|tại|khu vực|tỉnh|thành phố)\s+([a-zA-ZÀ-ỹ0-9\s\-]{2,35})",
         text,
@@ -1166,7 +1156,6 @@ def _lookup_translation_mymemory(user_text: str) -> Optional[str]:
     if not any(k in lower_t for k in ("dịch", "translate", "sang tiếng", "tiếng anh là gì", "tiếng việt là gì")):
         return None
 
-    # Xác định cặp ngôn ngữ đích
     target_lang = "en"
     if any(k in lower_t for k in ("sang tiếng việt", "tiếng việt là gì", "dịch sang việt", "dịch ra tiếng việt")):
         target_lang = "vi"
@@ -1179,7 +1168,6 @@ def _lookup_translation_mymemory(user_text: str) -> Optional[str]:
     elif any(k in lower_t for k in ("sang tiếng pháp", "tiếng pháp là gì")):
         target_lang = "fr"
 
-    # Trích xuất đoạn cần dịch (ưu tiên trong ngoặc kép/đơn hoặc sau chữ dịch/translate)
     quoted = re.search(r"[\"“”'`]([^\"“”'`]{2,350})[\"“”'`]", user_text)
     if quoted:
         phrase = quoted.group(1).strip()
@@ -1197,7 +1185,6 @@ def _lookup_translation_mymemory(user_text: str) -> Optional[str]:
     if not phrase or len(phrase) > 400:
         return None
 
-    # Tự nhận diện ngôn ngữ nguồn (ASCII không dấu tiếng Việt -> en, ngược lại -> vi)
     is_ascii = all(ord(c) < 128 for c in phrase)
     src_lang = "en" if is_ascii else "vi"
     if src_lang == target_lang:
@@ -1225,7 +1212,6 @@ def _lookup_free_dictionary(user_text: str) -> Optional[str]:
     if not any(k in lower_t for k in ("từ điển", "nghĩa của từ", "define", "phát âm", "cách đọc")):
         return None
 
-    # Lấy 1 từ tiếng Anh hợp lệ (ưu tiên trong ngoặc hoặc từ tiếng Anh dài nhất sau từ khóa)
     quoted = re.search(r"[\"“”'`]([a-zA-Z\-]{2,30})[\"“”'`]", user_text)
     word = quoted.group(1) if quoted else ""
     if not word:
@@ -1691,7 +1677,6 @@ def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
 
     collected_blocks: List[str] = []
 
-    # 1. Các API tiện ích chuyên biệt (miễn phí, nhanh, chính xác)
     weather_info = _lookup_weather_rotated(user_text)
     if weather_info:
         collected_blocks.append(weather_info)
@@ -1720,7 +1705,6 @@ def _perform_rotated_web_search(bot, user_text: str) -> Optional[str]:
     if music_info:
         collected_blocks.append(music_info)
 
-    # 2. Nếu chưa khớp tiện ích chuyên biệt -> gọi Web Search xoay vòng + Wikipedia
     query = _build_search_query(user_text)
     if query and not collected_blocks:
         providers = [
@@ -2437,7 +2421,6 @@ def _generate_ai_reply(
             f"\n\n[DỮ LIỆU TRA CỨU MỚI NHẤT]:\n{search_context}"
         )
 
-    # 1. Nếu có hình ảnh: gọi trực tiếp 6 API Vision xoay vòng (qua 10 Proxy Workers)
     if image_bytes:
         vision_reply = _call_rotated_vision_reply(
             bot, history, effective_system_prompt, image_bytes, deadline
@@ -2453,7 +2436,6 @@ def _generate_ai_reply(
                 f"{history[-1]['content']}\n\n[NỘI DUNG ĐỌC TỪ HÌNH ẢNH]:\n{ocr_text}"
             )
 
-    # 2. Luồng Text xoay vòng chuẩn
     is_heavy = _is_complex_request(user_text, bool(search_context))
     ordered_providers = _build_interleaved_provider_chain()
 
