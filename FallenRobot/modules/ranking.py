@@ -262,7 +262,6 @@ _AVATAR_SIZE = 204
 # ==============================================================================
 # HỆ THỐNG CẢNH GIỚI THẾ GIỚI HOÀN MỸ (LV.1 -> LV.999 TIÊN ĐẾ)
 # ==============================================================================
-# Mỗi phần tử: (min_lv, max_lv, major_stage, realm_name, sub_stages_list, energy_unit)
 REALM_PROGRESSION = [
     # --- 1. PHÀM CẢNH (Lv.1 - 399) -> Đơn vị: Linh Khí ---
     (
@@ -376,15 +375,10 @@ def _strip_accents_lower(text: str) -> str:
 
 
 def resolve_realm_by_query(query: str) -> Optional[Tuple[int, str, str]]:
-    """
-    Tìm cảnh giới theo tên nhập vào (hỗ trợ cả có dấu, không dấu, tên tắt).
-    Trả về (min_level, full_display_title, energy_unit) hoặc None.
-    """
     norm_q = _strip_accents_lower(query)
     if not norm_q:
         return None
 
-    # Ưu tiên khớp chính xác tên cảnh giới hoặc tiểu cảnh giới trước
     candidates: List[Tuple[int, str, str, str]] = []
     for min_lv, max_lv, major, realm_name, subs, unit in REALM_PROGRESSION:
         base_clean = _strip_accents_lower(realm_name.split("(")[0].strip())
@@ -403,12 +397,10 @@ def resolve_realm_by_query(query: str) -> Optional[Tuple[int, str, str]]:
                     (sub_start, sub_title, unit, _strip_accents_lower(f"{base_clean} {sub}"))
                 )
 
-    # Sắp xếp từ khóa dài trước để tránh "tiên đế" khớp nhầm vào "chuẩn tiên đế"
     for min_lv, title, unit, key in candidates:
         if norm_q == key:
             return min_lv, title, unit
 
-    # Khớp theo tiền tố / cụm từ
     for min_lv, title, unit, key in sorted(candidates, key=lambda x: len(x[3]), reverse=True):
         if norm_q in key or key in norm_q:
             return min_lv, title, unit
@@ -417,9 +409,6 @@ def resolve_realm_by_query(query: str) -> Optional[Tuple[int, str, str]]:
 
 
 def get_cultivation_details(level: int) -> Tuple[str, str, str]:
-    """
-    Trả về (dai_canh_gioi, ten_canh_gioi_day_du, don_vi_nang_luong) theo cấp độ hiện tại.
-    """
     lvl = max(1, int(level))
     for min_lv, max_lv, major, realm_name, subs, unit in REALM_PROGRESSION:
         if min_lv <= lvl <= max_lv:
@@ -434,16 +423,12 @@ def get_cultivation_details(level: int) -> Tuple[str, str, str]:
 
 
 def get_energy_gain_per_msg(level: int) -> int:
-    """
-    Tăng lượng Linh Khí / Thần Tinh / Tiên Khí / Hỗn Độn Khí nhận được mỗi tin nhắn
-    dựa trên cấp độ hiện tại của tu sĩ: 15 + (level // 10) * 5 (tối đa 500/tin).
-    """
     lvl = max(1, int(level))
     return min(MAX_XP_PER_MSG, BASE_XP_PER_MSG + (lvl // 10) * 5)
 
 
 def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
-    """Gửi thông báo lỗi API key render ảnh về chat riêng với Owner."""
+    """Gửi thông báo lỗi API key render ảnh về chat riêng với Owner chính."""
     if not PRIMARY_OWNER_ID or not bot:
         return
 
@@ -469,9 +454,10 @@ def _report_ranking_api_error_to_owner(bot, provider_name: str, detail: str):
             chat_id=int(PRIMARY_OWNER_ID),
             text=msg_text,
             parse_mode=ParseMode.HTML,
+            skip_cleanup=True,
         )
     except Exception as exc:
-        LOGGER.warning(f"Không thể gửi báo lỗi API Ranking về Owner: {exc}")
+        LOGGER.warning(f"Không thể gửi báo lỗi API Ranking về Owner chính: {exc}")
 
 
 def _get_cached_user_avatar(bot, user_id: int) -> Optional[bytes]:
@@ -573,13 +559,11 @@ atexit.register(flush_xp_buffer_to_db)
 
 
 def xp_required_for_level(n: int) -> int:
-    """Công thức tích lũy cần để đột phá cấp n: E(n) = 100 + 20*(n - 1) + 5*(n - 1)^2"""
     n = max(1, int(n))
     return 100 + 20 * (n - 1) + 5 * ((n - 1) ** 2)
 
 
 def total_xp_to_reach_level(target_level: int) -> int:
-    """Tổng lượng khí/tinh tối thiểu cần tích lũy để đạt tới đầu cấp độ target_level (Lv.1 = 0)."""
     lvl = max(1, int(target_level))
     if lvl <= 1:
         return 0
@@ -623,7 +607,7 @@ def format_big_number(val: int) -> str:
 
 
 def _is_supreme_cultivator(chat, user_id: int) -> bool:
-    """Kiểm tra người dùng có phải Creator của nhóm hoặc OWNER_ID của bot không."""
+    """Kiểm tra người dùng có phải Creator của nhóm hoặc Owner / Co-Owner của bot không."""
     if is_bot_owner(user_id):
         return True
     try:
@@ -691,7 +675,6 @@ def count_xp_activity(update: Update, context: CallbackContext):
         chat_id_str = str(chat.id)
         key = (chat_id_str, user.id)
 
-        # Tính tốc độ hấp thụ năng lượng dựa trên cấp độ hiện tại của tu sĩ
         cur_total_xp = _get_current_user_total_xp(chat_id_str, user.id)
         cur_lvl, _, _, _ = get_level_info(cur_total_xp)
         gain = get_energy_gain_per_msg(cur_lvl)
@@ -705,7 +688,7 @@ def count_xp_activity(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# LỆNH ẨN /buffxp, /bufflv, /buffcanhgioi (CHỈ CREATOR / OWNER SỬ DỤNG)
+# LỆNH ẨN /buffxp, /bufflv, /buffcanhgioi (CHỈ CREATOR / OWNER / CO-OWNER)
 # ==============================================================================
 def _send_pm_notice(context: CallbackContext, user_id: int, text: str) -> bool:
     try:
@@ -729,10 +712,6 @@ def _resolve_creator_buff_args(
     private_usage_html: str,
     group_usage_html: str,
 ) -> Optional[Tuple[object, int, int, int, str]]:
-    """
-    Trả về (target_chat, target_chat_id, notify_user_id, target_user_id, raw_value_str)
-    nếu người gọi là Creator/Owner hợp lệ; ngược lại tự báo lỗi và trả về None.
-    """
     chat = update.effective_chat
     user = update.effective_user
     message = update.effective_message
@@ -937,7 +916,6 @@ def _apply_target_level_to_user(
     target_lv: int,
     header_title: str,
 ):
-    """Hàm dùng chung để đẩy tu sĩ lên mốc cấp độ target_lv."""
     chat = update.effective_chat
     required_total_xp = total_xp_to_reach_level(target_lv)
     key = (str(target_chat_id), target_id)
@@ -1050,7 +1028,6 @@ def _apply_target_level_to_user(
 
 
 def bufflv_command(update: Update, context: CallbackContext):
-    """Lệnh ẩn /bufflv: Buff thành viên lên thẳng cấp độ mong muốn."""
     resolved = _resolve_creator_buff_args(
         update=update,
         context=context,
@@ -1095,7 +1072,6 @@ def bufflv_command(update: Update, context: CallbackContext):
 
 
 def buffcanhgioi_command(update: Update, context: CallbackContext):
-    """Lệnh ẩn /buffcanhgioi: Buff tu sĩ lên cấp độ khởi đầu của cảnh giới chỉ định."""
     resolved = _resolve_creator_buff_args(
         update=update,
         context=context,
