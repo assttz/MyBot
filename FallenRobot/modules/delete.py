@@ -86,10 +86,7 @@ def _get_actor_privilege(chat, message, user) -> tuple:
 
 def _is_target_admin_or_owner(chat, target_msg, actor_id: int, bot_id: int) -> bool:
     """Kiểm tra người gửi tin nhắn bị reply có phải Admin / Creator / Owner / Co-Owner hay không."""
-    if (
-        target_msg.sender_chat
-        and target_msg.sender_chat.id == chat.id
-    ):
+    if target_msg.sender_chat and target_msg.sender_chat.id == chat.id:
         return True
 
     target_user = target_msg.from_user
@@ -177,7 +174,6 @@ def _delete_messages_batch(bot, chat_id: int, msg_ids: List[int]) -> int:
 
 
 @bot_admin
-@can_delete
 def del_message(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
@@ -188,6 +184,14 @@ def del_message(update: Update, context: CallbackContext):
 
     is_admin_actor, is_supreme_actor = _get_actor_privilege(chat, message, user)
     if not is_admin_actor:
+        return
+
+    if not can_delete(chat, context.bot.id):
+        _send_temp_notice(
+            context,
+            chat.id,
+            "⚠️ Bot chưa có quyền <b>Xoá tin nhắn (Delete Messages)</b> trong nhóm này.",
+        )
         return
 
     reply_msg = message.reply_to_message
@@ -234,7 +238,6 @@ def del_message(update: Update, context: CallbackContext):
 
 
 @bot_admin
-@can_delete
 def purge_messages(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
@@ -245,6 +248,14 @@ def purge_messages(update: Update, context: CallbackContext):
 
     is_admin_actor, _ = _get_actor_privilege(chat, message, user)
     if not is_admin_actor:
+        return
+
+    if not can_delete(chat, context.bot.id):
+        _send_temp_notice(
+            context,
+            chat.id,
+            "⚠️ Bot chưa có quyền <b>Xoá tin nhắn (Delete Messages)</b> trong nhóm này.",
+        )
         return
 
     reply_msg = message.reply_to_message
