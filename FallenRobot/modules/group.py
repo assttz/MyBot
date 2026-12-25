@@ -38,6 +38,8 @@ from FallenRobot.modules.warns import warn
 # CƠ SỞ DỮ LIỆU POSTGRESQL (THEO DÕI LỊCH SỬ TÊN & USERNAME)
 # ==============================================================================
 class GroupUserHistory(BASE):
+    """Bảng lịch sử chung cũ (giữ lại để kế thừa dữ liệu cũ & làm mốc cho nhóm mới)."""
+
     __tablename__ = "group_user_name_history"
 
     user_id = Column(BigInteger, primary_key=True)
@@ -50,11 +52,29 @@ class GroupUserHistory(BASE):
         self.username = username
 
 
+class GroupChatUserHistory(BASE):
+    """Bảng lịch sử theo từng nhóm (chat_id, user_id) để mọi nhóm đều nhận được thông báo độc lập."""
+
+    __tablename__ = "group_chat_user_name_history"
+
+    chat_id = Column(String(20), primary_key=True)
+    user_id = Column(BigInteger, primary_key=True)
+    full_name = Column(String)
+    username = Column(String)
+
+    def __init__(self, chat_id, user_id, full_name, username):
+        self.chat_id = str(chat_id)
+        self.user_id = user_id
+        self.full_name = full_name
+        self.username = username
+
+
 GroupUserHistory.__table__.create(checkfirst=True)
+GroupChatUserHistory.__table__.create(checkfirst=True)
 
 HISTORY_DB_LOCK = threading.RLock()
-# {user_id: (full_name, username, cached_timestamp)}
-USER_HISTORY_CACHE: Dict[int, Tuple[str, str, float]] = {}
+# {(chat_id_str, user_id): (full_name, username, cached_timestamp)}
+USER_HISTORY_CACHE: Dict[Tuple[str, int], Tuple[str, str, float]] = {}
 USER_HISTORY_TTL = 900.0  # 15 phút
 MAX_HISTORY_CACHE_SIZE = 20000
 
@@ -62,17 +82,17 @@ MAX_HISTORY_CACHE_SIZE = 20000
 def _prune_history_cache(now: float):
     """Chỉ xóa các mục cache lịch sử tên đã quá hạn 15 phút; nếu vẫn đầy thì xóa 20% mục cũ nhất."""
     expired = [
-        uid
-        for uid, (_, _, ts) in USER_HISTORY_CACHE.items()
+        key
+        for key, (_, _, ts) in USER_HISTORY_CACHE.items()
         if (now - ts) >= USER_HISTORY_TTL
     ]
-    for uid in expired:
-        USER_HISTORY_CACHE.pop(uid, None)
+    for key in expired:
+        USER_HISTORY_CACHE.pop(key, None)
 
     if len(USER_HISTORY_CACHE) >= MAX_HISTORY_CACHE_SIZE:
         drop_count = max(1, len(USER_HISTORY_CACHE) // 5)
-        for uid in list(USER_HISTORY_CACHE.keys())[:drop_count]:
-            USER_HISTORY_CACHE.pop(uid, None)
+        for key in list(USER_HISTORY_CACHE.keys())[:drop_count]:
+            USER_HISTORY_CACHE.pop(key, None)
 
 
 def _get_username_or_mention(user) -> str:
@@ -349,25 +369,68 @@ def set_member_tag(update: Update, context: CallbackContext):
 
 
 # ==============================================================================
-# 3. THEO DÕI ĐỔI TÊN & USERNAME (DÙNG CACHE RAM THEO TTL)
+# 3. THEO DÕI ĐỔI TÊN & USERNAME (CHẠY SỚM Ở GROUP -10, TÁCH RIÊNG TỪNG NHÓM)
 # ==============================================================================
+def _build_change_notices(
+    user_id: int,
+    old_name: str,
+    current_name: str,
+    old_username: str,
+    current_username: str,
+):
+    notices = []
+    safe_cur_name = html.escape(current_name)
+    user_link = mention_html(user_id, safe_cur_name)
+
+    if old_name != current_name:
+        if old_name:
+            notices.append(
+                f"📝 <b>{html.escape(old_name)}</b> đã đổi tên thành {user_link}"
+            )
+        else:
+            notices.append(f"📝 {user_link} đã đặt tên mới")
+
+    if old_username != current_username:
+        if current_username and old_username:
+            notices.append(
+                f"🆔 {user_link} đã đổi Username từ @{html.escape(old_username)} thành @{html.escape(current_username)}"
+            )
+        elif current_username:
+            notices.append(
+                f"🆔 {user_link} đã đặt Username thành @{html.escape(current_username)}"
+            )
+        elif old_username:
+            notices.append(
+                f"🆔 {user_link} đã gỡ Username (@{html.escape(old_username)})"
+            )
+
+    return notices
+
+
 def track_member_name_change(update: Update, context: CallbackContext):
     chat = update.effective_chat
     user = update.effective_user
     message = update.effective_message
 
-    if not chat or not user or user.is_bot or user.id == 777000:
+    if not chat or not user or not message:
+        return
+    # Chỉ theo dõi và cập nhật trong nhóm (không để tin nhắn PM nuốt mất thay đổi)
+    if chat.type not in ("group", "supergroup"):
+        return
+    if user.is_bot or user.id in (777000, 1087968824, 136817688):
         return
 
-    current_name = user.full_name or user.first_name or str(user.id)
-    current_username = user.username or ""
+    chat_id_str = str(chat.id)
+    cache_key = (chat_id_str, user.id)
+    current_name = (user.full_name or user.first_name or str(user.id)).strip()
+    current_username = (user.username or "").strip().lstrip("@")
 
     notices = []
     need_db_sync = False
     now = time.time()
 
     with HISTORY_DB_LOCK:
-        cached = USER_HISTORY_CACHE.get(user.id)
+        cached = USER_HISTORY_CACHE.get(cache_key)
         if cached is not None:
             old_name, old_username, cached_ts = cached
             if (
@@ -382,56 +445,110 @@ def track_member_name_change(update: Update, context: CallbackContext):
         if need_db_sync:
             for attempt in range(2):
                 try:
-                    record = SESSION.query(GroupUserHistory).get(user.id)
-                    if not record:
-                        record = GroupUserHistory(user.id, current_name, current_username)
-                        SESSION.add(record)
+                    chat_rec = (
+                        SESSION.query(GroupChatUserHistory)
+                        .filter(
+                            GroupChatUserHistory.chat_id == chat_id_str,
+                            GroupChatUserHistory.user_id == user.id,
+                        )
+                        .first()
+                    )
+                    global_rec = SESSION.query(GroupUserHistory).get(user.id)
+
+                    if not chat_rec:
+                        if global_rec:
+                            old_name = (global_rec.full_name or "").strip()
+                            old_username = (global_rec.username or "").strip().lstrip("@")
+                            notices = _build_change_notices(
+                                user.id,
+                                old_name,
+                                current_name,
+                                old_username,
+                                current_username,
+                            )
+                            if notices:
+                                global_rec.full_name = current_name
+                                global_rec.username = current_username
+                        else:
+                            SESSION.add(
+                                GroupUserHistory(user.id, current_name, current_username)
+                            )
+
+                        SESSION.add(
+                            GroupChatUserHistory(
+                                chat_id_str, user.id, current_name, current_username
+                            )
+                        )
                         SESSION.commit()
                     else:
-                        old_name = record.full_name or ""
-                        old_username = record.username or ""
-
-                        if old_name != current_name:
-                            notices.append(
-                                f"{html.escape(old_name)} đã đổi tên thành {html.escape(current_name)}"
-                            )
-                            record.full_name = current_name
-
-                        if old_username != current_username:
-                            if current_username:
-                                notices.append(
-                                    f"{html.escape(current_name)} đặt đổi Username thành @{html.escape(current_username)}"
-                                )
-                            else:
-                                notices.append(
-                                    f"{html.escape(current_name)} đã gỡ Username"
-                                )
-                            record.username = current_username
-
+                        old_name = (chat_rec.full_name or "").strip()
+                        old_username = (chat_rec.username or "").strip().lstrip("@")
+                        notices = _build_change_notices(
+                            user.id,
+                            old_name,
+                            current_name,
+                            old_username,
+                            current_username,
+                        )
                         if notices:
+                            chat_rec.full_name = current_name
+                            chat_rec.username = current_username
+                            if global_rec:
+                                global_rec.full_name = current_name
+                                global_rec.username = current_username
+                            else:
+                                SESSION.add(
+                                    GroupUserHistory(user.id, current_name, current_username)
+                                )
+                            SESSION.commit()
+                        elif not global_rec:
+                            SESSION.add(
+                                GroupUserHistory(user.id, current_name, current_username)
+                            )
                             SESSION.commit()
 
                     if len(USER_HISTORY_CACHE) >= MAX_HISTORY_CACHE_SIZE:
                         _prune_history_cache(now)
-                    USER_HISTORY_CACHE.pop(user.id, None)
-                    USER_HISTORY_CACHE[user.id] = (current_name, current_username, now)
+                    USER_HISTORY_CACHE.pop(cache_key, None)
+                    USER_HISTORY_CACHE[cache_key] = (current_name, current_username, now)
                     break
-                except (OperationalError, PendingRollbackError):
+                except (OperationalError, PendingRollbackError) as db_exc:
+                    LOGGER.warning(
+                        f"[Group] Lỗi kết nối DB khi theo dõi tên user {user.id} (lần {attempt + 1}): {db_exc}"
+                    )
                     SESSION.rollback()
                     SESSION.remove()
                     notices.clear()
+                except Exception as exc:
+                    LOGGER.warning(
+                        f"[Group] Lỗi theo dõi đổi tên/username cho user {user.id}: {exc}"
+                    )
+                    SESSION.rollback()
+                    notices.clear()
+                    break
                 finally:
                     SESSION.remove()
 
-    if notices and chat.type in ("group", "supergroup"):
+    if notices:
+        notice_text = "\n".join(notices)
         try:
             message.reply_text(
-                "\n".join(notices),
+                notice_text,
                 parse_mode=ParseMode.HTML,
                 skip_cleanup=True,
             )
         except BadRequest:
-            pass
+            try:
+                context.bot.send_message(
+                    chat_id=chat.id,
+                    text=notice_text,
+                    parse_mode=ParseMode.HTML,
+                    skip_cleanup=True,
+                )
+            except Exception as send_exc:
+                LOGGER.warning(
+                    f"[Group] Không gửi được thông báo đổi tên tại nhóm {chat.id}: {send_exc}"
+                )
 
 
 __help__ = """
@@ -454,7 +571,7 @@ SETTAG_HANDLER = CommandHandler(
     "settag", set_member_tag, filters=Filters.chat_type.groups, run_async=True
 )
 NAME_TRACKER_HANDLER = MessageHandler(
-    Filters.all & ~Filters.status_update,
+    Filters.chat_type.groups & Filters.all & ~Filters.status_update,
     track_member_name_change,
     run_async=True,
 )
@@ -462,4 +579,5 @@ NAME_TRACKER_HANDLER = MessageHandler(
 dispatcher.add_handler(REPORT_HANDLER)
 dispatcher.add_handler(REPORT_ACTION_CALLBACK)
 dispatcher.add_handler(SETTAG_HANDLER)
-dispatcher.add_handler(NAME_TRACKER_HANDLER, 11)
+# group=-10 để chạy trước social_dl (-4), werewolf (-3, -2), bộ lọc/lệnh (0) và chatbot (1)
+dispatcher.add_handler(NAME_TRACKER_HANDLER, -10)
