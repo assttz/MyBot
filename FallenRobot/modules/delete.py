@@ -1,10 +1,14 @@
+import html
+import threading
 import time
-from typing import List
+from typing import Dict, List, Set
 
 import requests
+from sqlalchemy import Column, String
+from sqlalchemy.exc import OperationalError, PendingRollbackError
 from telegram import ParseMode, Update
 from telegram.error import BadRequest, RetryAfter
-from telegram.ext import CallbackContext, CommandHandler, Filters
+from telegram.ext import CallbackContext, CommandHandler, Filters, MessageHandler
 
 from FallenRobot import LOGGER, TOKEN, dispatcher, is_bot_owner
 from FallenRobot.modules.helper_funcs.chat_status import (
@@ -12,12 +16,116 @@ from FallenRobot.modules.helper_funcs.chat_status import (
     can_delete,
     is_user_admin,
 )
+from FallenRobot.modules.sql import BASE, SESSION
 
 MAX_PURGE_COUNT = 1000
 DELETE_BATCH_SIZE = 100
 NOTICE_AUTO_DELETE_SEC = 5
 
 
+# ==============================================================================
+# CƠ SỞ DỮ LIỆU POSTGRESQL & CACHE RAM CHO /delword
+# ==============================================================================
+class DeleteWordFilter(BASE):
+    __tablename__ = "delete_word_filters"
+
+    chat_id = Column(String(20), primary_key=True)
+    word = Column(String(128), primary_key=True)
+
+    def __init__(self, chat_id: str, word: str):
+        self.chat_id = str(chat_id)
+        self.word = word
+
+
+DeleteWordFilter.__table__.create(checkfirst=True)
+
+_DELWORD_LOCK = threading.RLock()
+_DELWORD_CACHE: Dict[str, Set[str]] = {}
+
+
+def _load_delword_cache():
+    with _DELWORD_LOCK:
+        try:
+            rows = SESSION.query(DeleteWordFilter).all()
+            cache: Dict[str, Set[str]] = {}
+            for r in rows:
+                cid = str(r.chat_id)
+                w = (r.word or "").strip().lower()
+                if w:
+                    cache.setdefault(cid, set()).add(w)
+            _DELWORD_CACHE.clear()
+            _DELWORD_CACHE.update(cache)
+        except Exception as exc:
+            LOGGER.warning(f"[Delete] Lỗi nạp cache delword: {exc}")
+            SESSION.rollback()
+        finally:
+            SESSION.remove()
+
+
+_load_delword_cache()
+
+
+def _add_delword(chat_id: int, word: str) -> bool:
+    cid = str(chat_id)
+    w = word.strip().lower()[:128]
+    if not w:
+        return False
+    with _DELWORD_LOCK:
+        if w in _DELWORD_CACHE.get(cid, set()):
+            return False
+        try:
+            existing = (
+                SESSION.query(DeleteWordFilter)
+                .filter(DeleteWordFilter.chat_id == cid, DeleteWordFilter.word == w)
+                .first()
+            )
+            if not existing:
+                SESSION.add(DeleteWordFilter(cid, w))
+                SESSION.commit()
+            _DELWORD_CACHE.setdefault(cid, set()).add(w)
+            return True
+        except (OperationalError, PendingRollbackError):
+            SESSION.rollback()
+            return False
+        finally:
+            SESSION.remove()
+
+
+def _remove_delword(chat_id: int, word: str) -> bool:
+    cid = str(chat_id)
+    w = word.strip().lower()[:128]
+    with _DELWORD_LOCK:
+        try:
+            row = (
+                SESSION.query(DeleteWordFilter)
+                .filter(DeleteWordFilter.chat_id == cid, DeleteWordFilter.word == w)
+                .first()
+            )
+            if not row:
+                _DELWORD_CACHE.get(cid, set()).discard(w)
+                return False
+            SESSION.delete(row)
+            SESSION.commit()
+            if cid in _DELWORD_CACHE:
+                _DELWORD_CACHE[cid].discard(w)
+                if not _DELWORD_CACHE[cid]:
+                    _DELWORD_CACHE.pop(cid, None)
+            return True
+        except (OperationalError, PendingRollbackError):
+            SESSION.rollback()
+            return False
+        finally:
+            SESSION.remove()
+
+
+def _get_chat_delwords(chat_id: int) -> List[str]:
+    with _DELWORD_LOCK:
+        return sorted(_DELWORD_CACHE.get(str(chat_id), set()))
+
+
+# ==============================================================================
+# CÁC HÀM HỖ TRỢ PHÂN QUYỀN & XOÁ TIN NHẮN
+# ==============================================================================
 def _auto_delete_job(context: CallbackContext):
     chat_id, msg_id = context.job.context
     try:
@@ -173,6 +281,9 @@ def _delete_messages_batch(bot, chat_id: int, msg_ids: List[int]) -> int:
     return deleted
 
 
+# ==============================================================================
+# CÁC LỆNH /del, /purge, /delword, /undelword, /delwordlist
+# ==============================================================================
 @bot_admin
 def del_message(update: Update, context: CallbackContext):
     chat = update.effective_chat
@@ -298,10 +409,155 @@ def purge_messages(update: Update, context: CallbackContext):
         )
 
 
+@bot_admin
+def delword_command(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    args = context.args or []
+
+    if not chat or not message or chat.type not in ("group", "supergroup"):
+        return
+
+    is_admin_actor, _ = _get_actor_privilege(chat, message, user)
+    if not is_admin_actor:
+        return
+
+    if not can_delete(chat, context.bot.id):
+        _send_temp_notice(
+            context,
+            chat.id,
+            "⚠️ Bot chưa có quyền <b>Xoá tin nhắn (Delete Messages)</b> trong nhóm này.",
+        )
+        return
+
+    raw_word = " ".join(args).strip()
+    if not raw_word:
+        _send_temp_notice(
+            context,
+            chat.id,
+            "Cú pháp: <code>/delword &lt;từ hoặc cụm từ&gt;</code>",
+        )
+        return
+
+    added = _add_delword(chat.id, raw_word)
+    safe_word = html.escape(raw_word.lower())
+    if added:
+        message.reply_text(
+            f"✅ Đã thêm <code>{safe_word}</code> vào danh sách tự động xoá (áp dụng cho cả thành viên Whitelist).",
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        message.reply_text(
+            f"ℹ️ Từ <code>{safe_word}</code> đã có sẵn trong danh sách tự động xoá.",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+@bot_admin
+def undelword_command(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    args = context.args or []
+
+    if not chat or not message or chat.type not in ("group", "supergroup"):
+        return
+
+    is_admin_actor, _ = _get_actor_privilege(chat, message, user)
+    if not is_admin_actor:
+        return
+
+    raw_word = " ".join(args).strip()
+    if not raw_word:
+        _send_temp_notice(
+            context,
+            chat.id,
+            "Cú pháp: <code>/undelword &lt;từ hoặc cụm từ&gt;</code>",
+        )
+        return
+
+    removed = _remove_delword(chat.id, raw_word)
+    safe_word = html.escape(raw_word.lower())
+    if removed:
+        message.reply_text(
+            f"🗑️ Đã gỡ <code>{safe_word}</code> khỏi danh sách tự động xoá.",
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        message.reply_text(
+            f"❌ Không tìm thấy <code>{safe_word}</code> trong danh sách tự động xoá.",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+def delwordlist_command(update: Update, context: CallbackContext):
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+
+    if not chat or not message or chat.type not in ("group", "supergroup"):
+        return
+
+    is_admin_actor, _ = _get_actor_privilege(chat, message, user)
+    if not is_admin_actor:
+        return
+
+    words = _get_chat_delwords(chat.id)
+    if not words:
+        message.reply_text("📋 Nhóm này hiện chưa cài đặt từ nào trong danh sách tự động xoá.")
+        return
+
+    lines = ["📋 <b>DANH SÁCH TỪ TỰ ĐỘNG XOÁ (KỂ CẢ WHITELIST):</b>\n"]
+    for w in words:
+        lines.append(f"• <code>{html.escape(w)}</code>")
+    lines.append("\n<i>Dùng</i> <code>/undelword &lt;từ&gt;</code> <i>để gỡ.</i>")
+    message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+def delword_watcher(update: Update, context: CallbackContext):
+    """Tự động xoá tin nhắn chứa từ trong danh sách /delword (xoá cả thành viên Whitelist)."""
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+
+    if not chat or not message or chat.type not in ("group", "supergroup"):
+        return
+
+    cid = str(chat.id)
+    with _DELWORD_LOCK:
+        words = set(_DELWORD_CACHE.get(cid, set()))
+    if not words:
+        return
+
+    content = (message.text or message.caption or "").strip().lower()
+    if not content:
+        return
+
+    # Bỏ qua bot và Quản trị viên / Creator / Owner (KHÔNG miễn trừ Whitelist)
+    if user and user.is_bot:
+        return
+
+    is_admin_actor, _ = _get_actor_privilege(chat, message, user)
+    if is_admin_actor:
+        return
+
+    if any(w in content for w in words):
+        try:
+            context.bot.delete_message(chat_id=chat.id, message_id=message.message_id)
+        except BadRequest:
+            pass
+        except Exception as exc:
+            LOGGER.warning(f"[Delete] Lỗi tự động xoá tin nhắn theo delword tại {chat.id}: {exc}")
+
+
 __help__ = """
 *Chỉ dành cho Quản trị viên:*
  ❍ /del*:* Xoá tin nhắn được reply.
  ❍ /purge*:* Reply 1 tin nhắn để xoá toàn bộ tin nhắn từ tin nhắn được reply đến lệnh /purge.
+ ❍ /delword <từ>*:* Tự động xoá mọi tin nhắn chứa từ này (áp dụng cho cả Whitelist).
+ ❍ /undelword <từ>*:* Gỡ từ khỏi danh sách tự động xoá.
+ ❍ /delwordlist*:* Xem danh sách các từ đang bị tự động xoá trong nhóm.
 """
 
 __mod_name__ = "Delete"
@@ -312,8 +568,34 @@ DEL_HANDLER = CommandHandler(
 PURGE_HANDLER = CommandHandler(
     "purge", purge_messages, filters=Filters.chat_type.groups, run_async=True
 )
+DELWORD_HANDLER = CommandHandler(
+    "delword", delword_command, filters=Filters.chat_type.groups, run_async=True
+)
+UNDELWORD_HANDLER = CommandHandler(
+    "undelword", undelword_command, filters=Filters.chat_type.groups, run_async=True
+)
+DELWORDLIST_HANDLER = CommandHandler(
+    "delwordlist", delwordlist_command, filters=Filters.chat_type.groups, run_async=True
+)
+DELWORD_WATCHER_HANDLER = MessageHandler(
+    Filters.chat_type.groups & (Filters.text | Filters.caption),
+    delword_watcher,
+    run_async=True,
+)
 
 dispatcher.add_handler(DEL_HANDLER)
 dispatcher.add_handler(PURGE_HANDLER)
+dispatcher.add_handler(DELWORD_HANDLER)
+dispatcher.add_handler(UNDELWORD_HANDLER)
+dispatcher.add_handler(DELWORDLIST_HANDLER)
+# group=-5 để chạy sớm trước các bộ lọc khác
+dispatcher.add_handler(DELWORD_WATCHER_HANDLER, -5)
 
-__handlers__ = [DEL_HANDLER, PURGE_HANDLER]
+__handlers__ = [
+    DEL_HANDLER,
+    PURGE_HANDLER,
+    DELWORD_HANDLER,
+    UNDELWORD_HANDLER,
+    DELWORDLIST_HANDLER,
+    DELWORD_WATCHER_HANDLER,
+]
